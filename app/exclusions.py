@@ -224,13 +224,8 @@ def resolve_domains(preset_ids: Iterable[str], custom: Iterable[str]) -> List[st
 
 def _write_managed_block(path: Path, domains: List[str]) -> None:
     """Replace (or remove) our managed block in *path*, keeping other lines."""
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        existing = (
-            path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""
-        )
-    except OSError:
-        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""
 
     kept: List[str] = []
     inside = False
@@ -261,10 +256,7 @@ def _write_managed_block(path: Path, domains: List[str]) -> None:
     text = "\n".join(out_lines).strip("\n")
     if not text:
         text = _PLACEHOLDER
-    try:
-        path.write_text(text + "\n", encoding="utf-8")
-    except OSError:
-        pass
+    path.write_text(text + "\n", encoding="utf-8")
 
 
 def apply_lists(

@@ -45,7 +45,7 @@ class TgProxyLogicTests(unittest.TestCase):
             cfg2 = read_config(Path(td))
             self.assertEqual(cfg1.secret, cfg2.secret)
 
-    def test_tg_proxy_read_config_parses_json(self):
+    def test_tg_proxy_read_config_keeps_port_and_restricts_host_to_loopback(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             tgdir = root / "tg-ws-proxy"
@@ -56,7 +56,7 @@ class TgProxyLogicTests(unittest.TestCase):
             )
             from app.tg_proxy import read_config
             cfg = read_config(root)
-            self.assertEqual(cfg.host, "0.0.0.0")
+            self.assertEqual(cfg.host, "127.0.0.1")
             self.assertEqual(cfg.port, 8080)
             self.assertEqual(cfg.secret, "0123456789abcdef0123456789abcdef")
 
@@ -330,33 +330,6 @@ class TgProxyLogicTests(unittest.TestCase):
         self.assertTrue(d.should_emit("[127.0.0.1:50178] DC203 no fallback available")[0])
         self.assertFalse(d.should_emit("[127.0.0.1:50179] DC203 no fallback available")[0])
 
-    def test_tg_proxy_update_available_compares_versions(self):
-        """update_available() returns None when current == latest, the JSON
-        otherwise. We mock latest_release() to control the comparison."""
-        from app import tg_proxy
-        orig = tg_proxy.latest_release
-        try:
-            # Case 1: latest == current → None.
-            cur = tg_proxy.local_version(Path("."))
-            tg_proxy.latest_release = lambda timeout=10.0: {
-                "tag_name": "v" + cur,
-                "name": "v" + cur,
-            }
-            self.assertIsNone(tg_proxy.update_available(Path(".")))
-            # Case 2: latest > current → returns the JSON.
-            tg_proxy.latest_release = lambda timeout=10.0: {
-                "tag_name": "v999.999.999",
-                "name": "v999.999.999",
-            }
-            r = tg_proxy.update_available(Path("."))
-            self.assertIsNotNone(r)
-            self.assertEqual(r["tag_name"], "v999.999.999")
-            # Case 3: GitHub unreachable → None.
-            tg_proxy.latest_release = lambda timeout=10.0: None
-            self.assertIsNone(tg_proxy.update_available(Path(".")))
-        finally:
-            tg_proxy.latest_release = orig
-
     def test_tg_proxy_cf_domain_overrides_are_normalized(self):
         from app import tg_proxy
         self.assertEqual(
@@ -536,98 +509,12 @@ class TgProxyLogicTests(unittest.TestCase):
 
     # --- Zapret list/IPset/HOSTS manager ---
 
-    def test_tg_proxy_update_extracts_runtime_engine_safely(self):
-        """tg-ws-proxy update must install proxy/*.py into the writable runtime
-        package, skip __init__.py, and update the runtime VERSION marker."""
-        import io
-        import zipfile
+    def test_legacy_runtime_override_does_not_change_bundled_version(self):
         from app import tg_proxy
-        payload = io.BytesIO()
-        with zipfile.ZipFile(payload, "w") as zf:
-            for name in tg_proxy._TG_REQUIRED_MODULES:
-                body = "VALUE = 1\n"
-                if name == "tg_ws_proxy.py":
-                    body = "VALUE = 181\n"
-                elif name == "config.py":
-                    body = "proxy_config = object()\ndef parse_dc_ip_list(x): return {}\n"
-                elif name == "raw_websocket.py":
-                    body = (
-                        "import ssl\n_ssl_ctx = ssl.create_default_context()\n"
-                        "_ssl_ctx.check_hostname = False\n"
-                        "_ssl_ctx.verify_mode = ssl.CERT_NONE\n"
-                    )
-                zf.writestr("tg-ws-proxy-1.8.1/proxy/" + name, body)
-            zf.writestr(
-                "tg-ws-proxy-1.8.1/proxy/new_feature.py",
-                "NEW_UPSTREAM_MODULE = True\n",
-            )
-            zf.writestr("tg-ws-proxy-1.8.1/proxy/__init__.py", "SHOULD_NOT_COPY = True\n")
-            zf.writestr("tg-ws-proxy-1.8.1/LICENSE", "MIT\n")
-            zf.writestr("tg-ws-proxy-1.8.1/../escape.py", "bad\n")
-
-        class _Resp:
-            content = payload.getvalue()
-            def raise_for_status(self):
-                return None
-
-        class _Requests:
-            @staticmethod
-            def get(*_args, **_kwargs):
-                return _Resp()
-
-        old_requests = tg_proxy.requests
-        try:
-            tg_proxy.requests = _Requests()
-            with tempfile.TemporaryDirectory() as td:
-                data_dir = Path(td)
-                runtime = tg_proxy.runtime_engine_dir(data_dir)
-                runtime.mkdir(parents=True)
-                (runtime / "stale_upstream_module.py").write_text(
-                    "STALE = True\n", encoding="utf-8"
-                )
-                rel = tg_proxy.TGProxyReleaseInfo(
-                    tag="v1.8.1", name="v1.8.1", zip_url="http://x", html_url="http://y"
-                )
-                res = tg_proxy.download_and_apply_update(rel, data_dir)
-                self.assertTrue(res.ok, res.message)
-                self.assertEqual((runtime / "VERSION").read_text(encoding="utf-8"), "1.8.1")
-                self.assertTrue((runtime / "new_feature.py").exists())
-                self.assertFalse((runtime / "stale_upstream_module.py").exists())
-                self.assertIn("VALUE = 181", (runtime / "tg_ws_proxy.py").read_text(encoding="utf-8"))
-                raw_ws = (runtime / "raw_websocket.py").read_text(encoding="utf-8")
-                self.assertIn("ssl.CERT_REQUIRED", raw_ws)
-                self.assertNotIn("ssl.CERT_NONE", raw_ws)
-                self.assertNotIn("SHOULD_NOT_COPY", (runtime / "__init__.py").read_text(encoding="utf-8"))
-                self.assertFalse(runtime.with_name(runtime.name + ".backup").exists())
-                self.assertFalse((Path(td) / "escape.py").exists())
-                self.assertEqual(tg_proxy.local_version(data_dir), "1.8.1")
-                self.assertEqual(tg_proxy._engine_package_name(data_dir), "tg_proxy_engine_runtime")
-        finally:
-            tg_proxy.requests = old_requests
-
-    def test_tg_proxy_latest_release_picks_highest_semver(self):
-        from app import tg_proxy
-
-        class _Resp:
-            def raise_for_status(self):
-                return None
-            def json(self):
-                return [
-                    {"tag_name": "v1.7.3", "name": "v1.7.3", "zipball_url": "http://old", "html_url": "http://old"},
-                    {"tag_name": "v1.8.1", "name": "v1.8.1", "zipball_url": "http://new", "html_url": "http://new"},
-                    {"tag_name": "v1.8.0", "name": "v1.8.0", "zipball_url": "http://mid", "html_url": "http://mid"},
-                ]
-
-        class _Requests:
-            @staticmethod
-            def get(*_args, **_kwargs):
-                return _Resp()
-
-        old_requests = tg_proxy.requests
-        try:
-            tg_proxy.requests = _Requests()
-            rel = tg_proxy.latest_release()
-            self.assertEqual(rel.tag, "v1.8.1")
-            self.assertEqual(rel.zip_url, "http://new")
-        finally:
-            tg_proxy.requests = old_requests
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            override = root / "tg-ws-proxy" / "engine" / "tg_proxy_engine_runtime"
+            override.mkdir(parents=True)
+            (override / "VERSION").write_text("999.99", encoding="utf-8")
+            self.assertEqual(tg_proxy.BUNDLED_ENGINE_PACKAGE, "app.tg_proxy_engine")
+            self.assertNotEqual(tg_proxy.local_version(root), "999.99")

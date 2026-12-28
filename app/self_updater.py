@@ -17,12 +17,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import quote
+
+from . import read_version as local_version
 
 try:
     import requests as _requests
@@ -30,7 +34,8 @@ except ImportError:  # pragma: no cover
     _requests = None  # type: ignore
 
 OWN_REPO = "Tchk-zz/cat-zapret"
-RELEASES_API = "https://api.github.com/repos/" + OWN_REPO + "/releases/latest"
+RELEASES_API = f"https://api.github.com/repos/{OWN_REPO}/releases/latest"
+RELEASES_URL = f"https://github.com/{OWN_REPO}/releases"
 INSTALLER_ASSET = "ZapretGUI-Setup.exe"
 
 # Prefix for the downloaded installer in %TEMP%. Kept in a constant because
@@ -110,25 +115,6 @@ def _norm(ver: str) -> tuple:
     return tuple(parts) + (1,)
 
 
-def local_version() -> str:
-    """Read the VERSION file bundled with the running app.
-
-    NOTE: installer.iss MUST ship VERSION next to the exe. If it is missing,
-    this returns "" -- check_update() then reports "error" instead of offering
-    the same release forever (see the comment there).
-    """
-    if getattr(sys, "frozen", False):
-        # Frozen exe: VERSION is next to the executable.
-        base = Path(sys.executable).resolve().parent
-    else:
-        # Dev mode: VERSION is at the project root (two levels up from app/).
-        base = Path(__file__).resolve().parent.parent
-    try:
-        return (base / "VERSION").read_text(encoding="utf-8").strip()
-    except OSError:
-        return ""
-
-
 # ---------------------------------------------------------------------------
 # GitHub API
 # ---------------------------------------------------------------------------
@@ -141,11 +127,8 @@ def _parse_digest(asset: dict) -> str:
     return "" and download_and_launch() refuses to run the installer: an
     unverifiable file must never be executed with admin rights.
     """
-    digest = str(asset.get("digest") or "").strip()
-    prefix = "sha256:"
-    if digest.lower().startswith(prefix):
-        return digest[len(prefix):].strip().lower()
-    return ""
+    digest = re.fullmatch(r"sha256:([0-9a-f]{64})", str(asset.get("digest") or "").strip(), re.I)
+    return digest[1].lower() if digest else ""
 
 
 def latest_release(timeout: float = 10.0) -> Optional[AppRelease]:
@@ -170,20 +153,27 @@ def latest_release(timeout: float = 10.0) -> Optional[AppRelease]:
         get_logger("update").warning("update check failed", exc_info=True)
         return None
 
-    tag = data.get("tag_name", "")
-    if not tag:
+    if not isinstance(data, dict):
         return None
-
-    for asset in data.get("assets", []):
-        if asset.get("name") == INSTALLER_ASSET:
-            return AppRelease(
-                tag=tag,
-                version=tag.lstrip("vV"),
-                download_url=asset["browser_download_url"],
-                size=asset.get("size", 0),
-                sha256=_parse_digest(asset),
-                notes=str(data.get("body") or "").strip(),
-            )
+    tag = data.get("tag_name")
+    assets = data.get("assets")
+    if not isinstance(tag, str) or not tag or not isinstance(assets, list):
+        return None
+    for asset in assets:
+        if not isinstance(asset, dict) or asset.get("name") != INSTALLER_ASSET:
+            continue
+        digest = _parse_digest(asset)
+        size = asset.get("size")
+        if not digest or type(size) is not int or not 0 < size <= _MAX_INSTALLER_BYTES:
+            continue
+        return AppRelease(
+            tag=tag,
+            version=tag.lstrip("vV"),
+            download_url=f"{RELEASES_URL}/download/{quote(tag, safe='')}/{INSTALLER_ASSET}",
+            size=size,
+            sha256=digest,
+            notes=str(data.get("body") or "").strip(),
+        )
     return None
 
 
@@ -215,7 +205,7 @@ def check_update() -> tuple:
         return ("error", None)
     cur = local_version()
     if not cur:
-        # VERSION is missing next to the exe (broken installer / manual copy).
+        # Neither the executable bundle nor the installed VERSION file is readable.
         # This used to fall through to ("update", rel), so the app offered the
         # very same release over and over: an empty local version can never
         # compare as up to date, and reinstalling did not create the missing

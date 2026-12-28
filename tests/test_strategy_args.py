@@ -123,3 +123,39 @@ class StrategyArgsTests(unittest.TestCase):
             self.assertTrue(data["args"].strip())
 
     # --- Dynamic User-Agent ---
+
+
+def test_zapret2_catalog_resolves_lua_paths_and_preserves_youtube_sections(tmp_path):
+    from app.engine import LUA_ENGINE
+    from app.strategy_manager import StrategyManager, parse_bat
+    from app.strategy_catalog import rebuild_from_bats
+
+    root = tmp_path / "folder with spaces"
+    (root / "bin").mkdir(parents=True)
+    (root / "bin" / LUA_ENGINE).touch()
+    (root / "general.bat").write_text(
+        'start "zapret" /min "%BIN%winws2.exe" --wf-tcp-out=443 %YoutubeWSOptions% ^\n'
+        '--lua-init=@"%LUA%zapret-lib.lua" ^\n'
+        '%YoutubeWSProfile% --payload=tls_client_hello --lua-desync=fake\n',
+        encoding="utf-8",
+    )
+    (root / "general (OLD).bat").write_text('echo winws.exe --wf-tcp=443', encoding="utf-8")
+    (root / "custom_strategies").mkdir()
+    (root / "custom_strategies" / "old.json").write_text(
+        '{"name":"Old custom","args":["--wf-tcp=443"]}', encoding="utf-8"
+    )
+    assert rebuild_from_bats(root) == 1
+    manager = StrategyManager(root)
+    manager.reload()
+    strategy = manager.get("General")
+    assert strategy.engine == LUA_ENGINE
+    assert "--lua-init=@" + str(root / "lua") + "\\zapret-lib.lua" in strategy.args
+    assert "--name=GooglevideoWS" in strategy.args
+    assert strategy.args == parse_bat(root / "general.bat", root).args
+    assert manager.get("Old custom").engine == "winws.exe"
+    assert manager.ordered_for_autoselect() == [strategy]
+
+    (root / "utils").mkdir()
+    (root / "utils" / "youtube_ws.enabled").write_text("mode=disabled", encoding="utf-8")
+    manager.reload()
+    assert "--name=GooglevideoWS" not in manager.get("General").args

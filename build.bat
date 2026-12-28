@@ -67,9 +67,9 @@ if errorlevel 1 (
     call :smart_pause
     exit /b 1
 )
-if not exist "vendor\zapret\bin\winws.exe" (
+if not exist "vendor\zapret\bin\winws.exe" if not exist "vendor\zapret\bin\winws2.exe" (
     echo [ERROR] zapret bundle is missing after download.
-    echo Expected vendor\zapret\bin\winws.exe but it was not found.
+    echo Expected winws.exe or winws2.exe under vendor\zapret\bin.
     echo Check your internet connection / antivirus and run build.bat again.
     call :smart_pause
     exit /b 1

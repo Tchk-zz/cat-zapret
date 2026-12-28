@@ -159,7 +159,7 @@ class GamesTabMixin:
         constant if the JSON is missing/unreadable.
         """
         try:
-            if not getattr(self.config, "roblox_combine", False):
+            if not getattr(self.config, "roblox_combine", False) or self.manager.winws_path().name == "winws2.exe":
                 return args
             from app import strategy_manager as _sm
             from app.bootstrap import load_roblox_profile

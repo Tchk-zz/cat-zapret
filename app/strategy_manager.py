@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from .engine import LEGACY_ENGINE, LUA_ENGINE, engine_path
+
 # Batch files that are NOT user-selectable strategies.
 _EXCLUDE = {
     "service.bat",
@@ -25,7 +27,7 @@ _EXCLUDE = {
 # Matches `set "NAME=VALUE"` or `set NAME=VALUE` in batch files.
 _SET_RE = re.compile(r'set\s+"?([A-Za-z0-9_]+)=([^"\r\n]*)"?', re.IGNORECASE)
 # Matches the winws launch line and captures everything after the exe.
-_WINWS_RE = re.compile(r'winws\.exe"?\s*(.*)', re.IGNORECASE)
+_WINWS_RE = re.compile(r'\b(winws2?\.exe)"?\s*(.*)', re.IGNORECASE)
 # %VAR% expansion token.
 _VAR_RE = re.compile(r"%([A-Za-z0-9_]+)%")
 # Placeholders kept verbatim in the portable JSON catalog (resolved at runtime).
@@ -36,6 +38,9 @@ PORTABLE_VARS = {
     "GAMEFILTER",
     "GAMEFILTERTCP",
     "GAMEFILTERUDP",
+    "LUA",
+    "YOUTUBEWSOPTIONS",
+    "YOUTUBEWSPROFILE",
 }
 
 
@@ -46,6 +51,7 @@ class Strategy:
     args: List[str]
     description: str = ""
     custom: bool = False
+    engine: str = LEGACY_ENGINE
 
     @property
     def key(self) -> str:
@@ -124,6 +130,47 @@ def _game_filter_env(zapret_dir: Path) -> Dict[str, str]:
     return gf
 
 
+def _youtube_ws_args(zapret_dir: Path) -> Dict[str, List[str]]:
+    """Resolve the optional YouTube WS section using Flowseal 2.0's modes."""
+    flag = zapret_dir / "utils" / "youtube_ws.enabled"
+    mode = "ws-disorder"
+    try:
+        if flag.exists():
+            mode = "disabled"
+            for line in flag.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.lower().startswith("mode="):
+                    mode = line.split("=", 1)[1].strip().lower()
+                    break
+    except OSError:
+        pass
+    actions = {
+        "ws-fake": [
+            "--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5",
+            "--lua-desync=multidisorder:pos=1,midsld:ip_id=zero",
+        ],
+        "ws-disorder": ["--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero"],
+        "ws-disorder2": ["--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero"],
+    }
+    if mode not in actions:
+        return {"YOUTUBEWSOPTIONS": [], "YOUTUBEWSPROFILE": []}
+    lua = zapret_dir / "lua"
+    options = [
+        "--wf-tcp-empty=1", "--ipcache-hostname=1",
+        "--lua-init=@" + str(lua / "wssize-compensate.lua"),
+        "--lua-init=@" + str(lua / "wssize-retry.lua"),
+    ]
+    if mode == "ws-fake":
+        options.append("--blob=gz:0x00000000")
+    profile = [
+        "--name=GooglevideoWS", "--filter-tcp=443", "--hostlist-domains=googlevideo.com",
+        "--payload=all", "--in-range=-s1", "--lua-desync=wssize_first_retry",
+        "--lua-desync=wssize_compensate", "--in-range=x",
+        "--lua-desync=wssize:wsize=1:scale=1", "--payload=tls_client_hello",
+        *actions[mode], "--new",
+    ]
+    return {"YOUTUBEWSOPTIONS": options, "YOUTUBEWSPROFILE": profile}
+
+
 def _clean_token(token: str, keep=None) -> str:
     """Drop unsafe/unknown tokens and tidy dangling commas.
 
@@ -177,6 +224,7 @@ def parse_bat(path: Path, zapret_dir: Path, portable: bool = False) -> Optional[
         # independent of where zapret is installed.
         env["BIN"] = "%BIN%"
         env["LISTS"] = "%LISTS%"
+        env["LUA"] = "%LUA%"
         env["~DP0"] = "%ZAPRET%"
         env["GAMEFILTER"] = "%GAMEFILTER%"
         env["GAMEFILTERTCP"] = "%GAMEFILTERTCP%"
@@ -184,6 +232,7 @@ def parse_bat(path: Path, zapret_dir: Path, portable: bool = False) -> Optional[
     else:
         env["BIN"] = str(zapret_dir / "bin") + "\\"
         env["LISTS"] = str(zapret_dir / "lists") + "\\"
+        env["LUA"] = str(zapret_dir / "lua") + "\\"
         env["~DP0"] = str(zapret_dir) + "\\"
         # GameFilter* come from `service.bat load_game_filter`. Leaving them
         # unexpanded produced `--wf-tcp=...,%GameFilterTCP%` -> winws "bad value".
@@ -193,18 +242,21 @@ def parse_bat(path: Path, zapret_dir: Path, portable: bool = False) -> Optional[
     for line in text.splitlines():
         m = _WINWS_RE.search(line)
         if m:
-            launch = m.group(1)
+            engine = m.group(1).lower()
+            launch = m.group(2)
             break
     if launch is None:
         return None
 
-    keep = PORTABLE_VARS if portable else None
+    keep = PORTABLE_VARS if portable else {"YOUTUBEWSOPTIONS", "YOUTUBEWSPROFILE"}
     expanded = _expand_vars(launch, env)
     args = []
     for t in _tokenize_args(expanded):
         tok = _clean_token(_expand_vars(t, env), keep)
         if tok:
             args.append(tok)
+    if not portable:
+        args = expand_portable_args(args, zapret_dir)
     if not args:
         return None
 
@@ -213,6 +265,7 @@ def parse_bat(path: Path, zapret_dir: Path, portable: bool = False) -> Optional[
         source_file=path,
         args=args,
         description=_describe(args),
+        engine=engine,
     )
 
 
@@ -238,11 +291,17 @@ def expand_portable_args(args: List[str], zapret_dir: Path) -> List[str]:
     env: Dict[str, str] = {
         "BIN": str(zapret_dir / "bin") + "\\",
         "LISTS": str(zapret_dir / "lists") + "\\",
+        "LUA": str(zapret_dir / "lua") + "\\",
         "ZAPRET": str(zapret_dir) + "\\",
     }
     env.update(_game_filter_env(zapret_dir))
     out: List[str] = []
+    youtube = _youtube_ws_args(zapret_dir)
     for a in args:
+        section = a.upper().strip("%")
+        if a.startswith("%") and a.endswith("%") and section in youtube:
+            out.extend(youtube[section])
+            continue
         tok = _clean_token(_expand_vars(a, env))
         if tok:
             out.append(tok)
@@ -320,7 +379,7 @@ class StrategyManager:
         return list(self._strategies)
 
     def winws_path(self) -> Path:
-        return self.zapret_dir / "bin" / "winws.exe"
+        return engine_path(self.zapret_dir)
 
     def reload(self, force_rebuild: bool = False) -> List[Strategy]:
         from . import strategy_catalog
@@ -345,6 +404,15 @@ class StrategyManager:
         except Exception:
             found = []
 
+        active_engine = self.winws_path().name
+        found = [s for s in found if s.engine == active_engine]
+        if not found:
+            # A legacy seed/catalog may still be present during migration.
+            try:
+                if strategy_catalog.rebuild_from_bats(self.zapret_dir, engine=active_engine):
+                    found = strategy_catalog.load_catalog(self.zapret_dir)
+            except OSError:
+                pass
         if not found:
             # Safety net only: if the catalog is missing/corrupt and a .bat
             # somehow remains, parse it directly. It will be removed on the next
@@ -353,7 +421,7 @@ class StrategyManager:
                 if bat.name.lower() in _EXCLUDE:
                     continue
                 strat = parse_bat(bat, self.zapret_dir)
-                if strat:
+                if strat and strat.engine == active_engine:
                     found.append(strat)
 
         # Custom strategies stored as JSON next to the app.
@@ -402,6 +470,7 @@ class StrategyManager:
                         args=list(args or []),
                         description=data.get("description", "custom"),
                         custom=True,
+                        engine=data.get("engine", LEGACY_ENGINE),
                     )
                 )
             except (OSError, ValueError):
@@ -421,32 +490,25 @@ class StrategyManager:
         self.custom_dir.mkdir(parents=True, exist_ok=True)
         if isinstance(args, str):
             args = _tokenize_args(args)
-        # Resolve any cmd-style placeholders so the saved strategy works
-        # straight away without surprises.
-        env = {
-            "BIN": str(self.zapret_dir / "bin") + "\\",
-            "LISTS": str(self.zapret_dir / "lists") + "\\",
-            "ZAPRET": str(self.zapret_dir) + "\\",
-            "~DP0": str(self.zapret_dir) + "\\",
-        }
-        cleaned: List[str] = []
-        for tok in args:
-            expanded = _expand_vars(tok, env)
-            cleaned_tok = _clean_token(expanded)
-            if cleaned_tok:
-                cleaned.append(cleaned_tok)
+        tokens = list(args)
+        engine = self.winws_path().name
+        if any(token.startswith(("--dpi-desync", "--wf-tcp=", "--wf-udp=")) for token in tokens):
+            engine = LEGACY_ENGINE
+        elif any(token.startswith(("--lua-init", "--lua-desync", "--wf-tcp-out=", "--wf-udp-out=")) for token in tokens):
+            engine = LUA_ENGINE
+        cleaned = expand_portable_args(tokens, self.zapret_dir)
         safe = re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_") or "custom"
         path = self.custom_dir / f"{safe}.json"
         path.write_text(
             json.dumps(
-                {"name": name, "args": list(cleaned), "description": description},
+                {"name": name, "args": list(cleaned), "description": description, "engine": engine},
                 indent=2,
                 ensure_ascii=False,
             ),
             encoding="utf-8",
         )
         self.reload()
-        return self.get(name) or Strategy(name, path, list(cleaned), description, True)
+        return self.get(name) or Strategy(name, path, list(cleaned), description, True, engine)
 
     def delete_custom(self, name: str) -> bool:
         s = self.get(name)
@@ -470,7 +532,8 @@ class StrategyManager:
         if not self._strategies:
             self.reload()
         preferred = preferred or []
-        by_name = {s.name: s for s in self._strategies}
+        compatible = [s for s in self._strategies if s.engine == self.winws_path().name]
+        by_name = {s.name: s for s in compatible}
         ordered: List[Strategy] = []
         seen = set()
         for name in preferred:
@@ -478,7 +541,7 @@ class StrategyManager:
             if s is not None and s.name not in seen:
                 ordered.append(s)
                 seen.add(s.name)
-        for s in self._strategies:
+        for s in compatible:
             if s.name not in seen:
                 ordered.append(s)
                 seen.add(s.name)

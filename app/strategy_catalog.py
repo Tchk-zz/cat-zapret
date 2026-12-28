@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from .engine import LEGACY_ENGINE, engine_path
 from .strategy_manager import (
     _EXCLUDE,
     Strategy,
@@ -51,16 +52,17 @@ def _classify_services(name: str, args: List[str]) -> List[str]:
     return list(dict.fromkeys(services))
 
 
-def build_catalog(zapret_dir: Path) -> Dict:
+def build_catalog(zapret_dir: Path, engine: Optional[str] = None) -> Dict:
     """Parse every Flowseal .bat into portable catalog entries."""
     zapret_dir = Path(zapret_dir)
+    engine = engine or engine_path(zapret_dir).name
     entries: List[Dict] = []
     seen_ids = set()
     for bat in sorted(zapret_dir.glob("*.bat")):
         if bat.name.lower() in _EXCLUDE:
             continue
         strat = parse_bat(bat, zapret_dir, portable=True)
-        if strat is None:
+        if strat is None or strat.engine != engine:
             continue
         sid = _slug(strat.name)
         base = sid
@@ -76,6 +78,7 @@ def build_catalog(zapret_dir: Path) -> Dict:
                 "description": strat.description,
                 "services": _classify_services(strat.name, strat.args),
                 "args": list(strat.args),
+                "engine": strat.engine,
                 "source": bat.name,
             }
         )
@@ -142,14 +145,14 @@ def delete_bat_files(zapret_dir: Path) -> int:
     return removed
 
 
-def rebuild_from_bats(zapret_dir: Path, delete_bats: bool = False) -> int:
+def rebuild_from_bats(zapret_dir: Path, delete_bats: bool = False, *, engine: Optional[str] = None) -> int:
     """Convert Flowseal BAT recipes into the catalog.
 
     BAT removal is opt-in for legacy callers; normal app/update flows retain the
     complete upstream bundle, including service.bat. Returns strategies written.
     """
     zapret_dir = Path(zapret_dir)
-    cat = build_catalog(zapret_dir)
+    cat = build_catalog(zapret_dir, engine=engine)
     strategies = cat.get("strategies") or []
     if not strategies:
         return 0
@@ -207,6 +210,7 @@ def load_catalog(zapret_dir: Path) -> List[Strategy]:
                 args=args,
                 description=entry.get("description", ""),
                 custom=False,
+                engine=entry.get("engine", LEGACY_ENGINE),
             )
         )
     return out

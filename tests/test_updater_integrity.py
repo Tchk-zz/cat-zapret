@@ -207,10 +207,10 @@ class UpdaterIntegrityTests(unittest.TestCase):
         old_requests = updater.requests
         old_open = builtins.open
         old_schedule = updater._schedule_replace_on_reboot
-        old_release = updater._release_windivert_locks
+        old_release = updater._wait_for_file_release
         try:
             updater.requests = fake_requests
-            updater._release_windivert_locks = lambda *_a, **_kw: None
+            updater._wait_for_file_release = lambda *_a, **_kw: None
             scheduled = []
             updater._schedule_replace_on_reboot = lambda target, data: scheduled.append((target.name, data)) or True
             with tempfile.TemporaryDirectory() as td:
@@ -234,7 +234,7 @@ class UpdaterIntegrityTests(unittest.TestCase):
         finally:
             builtins.open = old_open
             updater._schedule_replace_on_reboot = old_schedule
-            updater._release_windivert_locks = old_release
+            updater._wait_for_file_release = old_release
             updater.requests = old_requests
 
     def test_updater_protected_set_includes_sha256_marker(self):
@@ -319,10 +319,10 @@ class UpdaterIntegrityTests(unittest.TestCase):
 
         calls = []
         old_requests = updater.requests
-        old_release = updater._release_windivert_locks
+        old_release = updater._wait_for_file_release
         try:
             updater.requests = _FakeRequests(payload.getvalue())
-            updater._release_windivert_locks = lambda *_a, **_kw: calls.append(1)
+            updater._wait_for_file_release = lambda *_a, **_kw: calls.append(1)
             with tempfile.TemporaryDirectory() as td:
                 root = Path(td) / "zapret"
                 root.mkdir()
@@ -331,7 +331,7 @@ class UpdaterIntegrityTests(unittest.TestCase):
             self.assertIn("Обновлено", msg)
             self.assertEqual(calls, [])
         finally:
-            updater._release_windivert_locks = old_release
+            updater._wait_for_file_release = old_release
             updater.requests = old_requests
 
     def test_updater_releases_locks_once_when_a_file_is_locked(self):
@@ -352,11 +352,11 @@ class UpdaterIntegrityTests(unittest.TestCase):
 
         calls = []
         old_requests = updater.requests
-        old_release = updater._release_windivert_locks
+        old_release = updater._wait_for_file_release
         old_open = builtins.open
         try:
             updater.requests = _FakeRequests(payload.getvalue())
-            updater._release_windivert_locks = lambda *_a, **_kw: calls.append(1)
+            updater._wait_for_file_release = lambda *_a, **_kw: calls.append(1)
             with tempfile.TemporaryDirectory() as td:
                 root = Path(td)
                 (root / "bin").mkdir()
@@ -375,7 +375,7 @@ class UpdaterIntegrityTests(unittest.TestCase):
             self.assertEqual(calls, [1])
         finally:
             builtins.open = old_open
-            updater._release_windivert_locks = old_release
+            updater._wait_for_file_release = old_release
             updater.requests = old_requests
 
     def test_updater_skipped_bin_text_file_is_not_critical(self):
@@ -395,11 +395,11 @@ class UpdaterIntegrityTests(unittest.TestCase):
             zf.writestr("general.bat", "echo winws.exe --wf-tcp=443")
 
         old_requests = updater.requests
-        old_release = updater._release_windivert_locks
+        old_release = updater._wait_for_file_release
         old_open = builtins.open
         try:
             updater.requests = _FakeRequests(payload.getvalue())
-            updater._release_windivert_locks = lambda *_a, **_kw: None
+            updater._wait_for_file_release = lambda *_a, **_kw: None
             with tempfile.TemporaryDirectory() as td:
                 root = Path(td)
                 (root / "bin").mkdir()
@@ -418,7 +418,7 @@ class UpdaterIntegrityTests(unittest.TestCase):
             self.assertNotIn("Обновлено до", msg)
         finally:
             builtins.open = old_open
-            updater._release_windivert_locks = old_release
+            updater._wait_for_file_release = old_release
             updater.requests = old_requests
 
     # --- Roblox profile (JSON externalisation) ---
@@ -522,3 +522,100 @@ class UpdaterIntegrityTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+
+def test_update_checks_archive_before_pausing_the_engine(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from app import updater
+
+    before_write = Mock(return_value=True)
+    monkeypatch.setattr(updater, "requests", _FakeRequests(b"invalid ZIP"))
+    release = updater.ReleaseInfo("v-test", "v-test", "http://x", "http://y")
+    result = updater.apply_release(release, tmp_path, before_write=before_write)
+    assert result.status == "failed"
+    before_write.assert_not_called()
+
+
+def test_update_pause_captures_the_running_strategy(tmp_path):
+    from unittest.mock import Mock
+    from ui.workers import UpdateApplyWorker
+
+    strategy = object()
+    runner = Mock(current_strategy=strategy)
+    runner.is_running.side_effect = [True, False]
+    service = Mock()
+    service.is_running.return_value = True
+    service.wait_until_stopped.return_value = True
+    worker = UpdateApplyWorker(tmp_path, runner, service)
+
+    assert worker._pause_engine()
+    assert worker.restart_strategy is strategy
+    assert worker.restart_service
+    runner.stop.assert_called_once()
+    service.stop.assert_called_once()
+    service.wait_until_stopped.assert_called_once()
+
+
+def test_updater_rejects_windows_special_file_names():
+    from app import updater
+
+    for name in ("bin/winws.exe:stream", "bin/NUL.txt", "bin/winws.exe. ", "C:/file"):
+        assert not updater._safe_relative_path(name)
+    assert updater._safe_relative_path(".service/hosts")
+
+
+
+def test_flowseal_update_reports_unavailable_and_repairs_same_version(tmp_path, monkeypatch):
+    from app import updater
+
+    monkeypatch.setattr(updater, "latest_release", lambda: None)
+    assert updater.check_update(tmp_path) == ("error", None)
+    release = updater.ReleaseInfo("1.10.4", "1.10.4", "https://example.invalid/package.zip", "",
+                                  digest="a" * 64, digest_verified=True)
+    monkeypatch.setattr(updater, "latest_release", lambda: release)
+    updater.save_local_version(tmp_path, release.tag)
+    assert updater.check_update(tmp_path) == ("update", release)
+
+
+def test_zapret2_migration_requires_lua_and_removes_managed_legacy_core(tmp_path, monkeypatch):
+    import io
+    import zipfile
+    from unittest.mock import Mock
+    from app import updater
+    from app.engine import LUA_RUNTIME_FILES, engine_path
+    from app.strategy_manager import StrategyManager
+
+    def archive(include_lua):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zf:
+            for name in ("bin/winws2.exe", "bin/WinDivert.dll", "bin/WinDivert64.sys", *LUA_RUNTIME_FILES):
+                if include_lua or name != "lua/blobs.lua":
+                    zf.writestr(name, "new")
+            zf.writestr("general.bat", 'echo winws2.exe --wf-tcp-out=443 --lua-desync=fake')
+        return buffer.getvalue()
+
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/winws.exe").write_bytes(b"old")
+    updater.save_local_version(tmp_path, "1.10.4")
+    updater._save_managed_files(tmp_path, "1.10.4", ["bin/winws.exe"])
+    before_write = Mock(return_value=True)
+    def apply(payload):
+        release = updater.ReleaseInfo("2.0.0", "2.0.0", "https://example.invalid", "",
+                                     digest=updater._sha256_hex(payload), digest_verified=True)
+        monkeypatch.setattr(updater, "requests", _FakeRequests(payload))
+        return updater.apply_release(release, tmp_path, before_write=before_write)
+
+    result = apply(archive(False))
+    assert result.status == "failed"
+    assert "lua/blobs.lua" in result.message
+    before_write.assert_not_called()
+    assert engine_path(tmp_path).name == "winws.exe"
+
+    result = apply(archive(True))
+    assert result.status == "updated"
+    before_write.assert_called_once()
+    assert not (tmp_path / "bin/winws.exe").exists()
+    assert engine_path(tmp_path).name == "winws2.exe"
+    manager = StrategyManager(tmp_path)
+    assert manager.reload()[0].engine == "winws2.exe"

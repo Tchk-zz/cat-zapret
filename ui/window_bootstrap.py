@@ -17,6 +17,8 @@ class BootstrapMixin:
     # ------------------------------------------------------------- telegram
     def _ensure_ready(self) -> None:
         """Make sure zapret files exist; extract the bundled copy on first run."""
+        if self._shutdown_requested:
+            return
         try:
             if bootstrap.is_installed(self.zapret_dir):
                 bootstrap.ensure_user_lists(self.zapret_dir)
@@ -102,6 +104,8 @@ class BootstrapMixin:
             self._bootstrap_thread.wait()
             self._bootstrap_thread = None
             self._bootstrap_worker = None
+        if self._shutdown_requested:
+            return
         self.progress.setRange(0, 100)
         self.progress.setVisible(False)
         if self._bootstrap_popup is not None:

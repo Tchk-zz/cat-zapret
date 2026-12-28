@@ -85,7 +85,7 @@ class AutoSelectFlowMixin:
         self.btn_auto_cancel.setVisible(False)
 
     def start_auto_select(self, mode: str = "working") -> None:
-        if self._auto_thread is not None:
+        if self._shutdown_requested or self._auto_thread or self._update_thread or self._list_update_thread:
             return
         if not self._require_installed():
             self._set_auto_buttons("idle")
@@ -168,6 +168,8 @@ class AutoSelectFlowMixin:
         self.tray.set_state("working", "подбор...")
 
     def _on_auto_finished(self, result: AutoSelectResult) -> None:
+        if getattr(self, "_shutdown_requested", False):
+            return
         if self._auto_thread is not None:
             self._auto_thread.quit()
             self._auto_thread.wait()
@@ -205,7 +207,9 @@ class AutoSelectFlowMixin:
             # auto-clears after 8s so a real later crash is still reported.
             self._suppress_next_engine_exit_popup = True
             QTimer.singleShot(8000, self._clear_suppress_exit_flag)
-            self.config.last_working_strategy = result.strategy.key
+            self.config.selected_strategy = result.strategy.key
+            if not result.partial:
+                self.config.last_working_strategy = result.strategy.key
             self.config.save()
             idx = self.strategy_combo.findData(result.strategy.key)
             if idx >= 0:

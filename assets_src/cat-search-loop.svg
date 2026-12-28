@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="510" height="346" viewBox="236 106 510 346" role="img" aria-labelledby="title description">
+  <title id="title">Котик с лупой</title>
+  <desc id="description">Звёздочка медленно скользит влево и вправо по нижней дуге. Лапка ведёт лупу, а блики смещаются по стеклу.</desc>
+  <defs>
+    <linearGradient id="fur" gradientUnits="userSpaceOnUse" x1="315" y1="320" x2="691" y2="320">
+      <stop stop-color="#605f5f"/>
+      <stop offset=".18" stop-color="#696868"/>
+      <stop offset=".39" stop-color="#797979"/>
+      <stop offset=".49" stop-color="#7c7c7c"/>
+      <stop offset=".55" stop-color="#7c7c7c"/>
+      <stop offset=".73" stop-color="#6e6e6e"/>
+      <stop offset=".9" stop-color="#60605f"/>
+      <stop offset="1" stop-color="#5a5a59"/>
+    </linearGradient>
+    <linearGradient id="ear-left" x1="0" y1=".48" x2="1" y2=".51">
+      <stop offset=".22" stop-color="#0f0f0f"/>
+      <stop offset=".92" stop-color="#333" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ear-right" x1="1" y1=".48" x2="0" y2=".51">
+      <stop offset=".17" stop-color="#0f0f0f"/>
+      <stop offset=".88" stop-color="#333" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="resting-paw-fur" gradientUnits="userSpaceOnUse" x1="253" y1="423" x2="356" y2="391">
+      <stop stop-color="#555554"/>
+      <stop offset=".61" stop-color="#7b7b7b"/>
+      <stop offset="1" stop-color="#898a8a"/>
+    </linearGradient>
+    <radialGradient id="holding-paw-fur" gradientUnits="userSpaceOnUse" cx="652" cy="331" r="103"
+                    gradientTransform="translate(-65 0) scale(1.1 1)">
+      <stop offset=".15" stop-color="#939494"/>
+      <stop offset=".43" stop-color="#888989"/>
+      <stop offset=".73" stop-color="#646363"/>
+      <stop offset="1" stop-color="#50504e"/>
+    </radialGradient>
+    <radialGradient id="glass" gradientUnits="userSpaceOnUse" cx="604" cy="358" r="110">
+      <stop stop-color="#f4f4f4"/>
+      <stop offset=".23" stop-color="#efefef"/>
+      <stop offset=".44" stop-color="#dedede"/>
+      <stop offset=".65" stop-color="#bdbdbd"/>
+      <stop offset=".87" stop-color="#9a9a9a"/>
+      <stop offset="1" stop-color="#919191"/>
+    </radialGradient>
+    <linearGradient id="glass-rim" x1=".2" y1=".08" x2=".8" y2=".95">
+      <stop stop-color="#dadada" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#d0d0d0" stop-opacity=".45"/>
+    </linearGradient>
+    <linearGradient id="eye-tint" x1=".62" y1=".2" x2=".36" y2=".98">
+      <stop stop-color="#626262" stop-opacity=".73"/>
+      <stop offset="1" stop-color="#a1a1a1" stop-opacity=".76"/>
+    </linearGradient>
+  </defs>
+
+  <g id="face">
+    <path fill="url(#fur)"
+          d="M328 279
+             C317.7 221.8 302.4 118.2 334.4 118.2
+             C357.2 117.2 410.9 160.7 455.3 188
+             C487 180.1 519.6 180.1 551.6 188
+             C596.1 160.7 649.7 117.2 672.5 118.2
+             C704.5 118.2 689.2 221.8 678.9 279
+             C697.8 316.8 695.9 360.6 669.4 399.9
+             H337.5
+             C310.9 360.6 309.1 316.8 328 279Z"/>
+    <path fill="url(#ear-left)" d="M335.6 156.2 Q381 171.2 418 203.8 Q374.3 222.9 340.1 258.9Z"/>
+    <path fill="url(#ear-right)" d="M660.9 156.4 Q615.5 171.4 578.6 204 Q622.3 223 656.3 259.1Z"/>
+    <g fill="#ddd">
+      <path d="M352.3 301.1 C388.7 318.5 436.1 331.6 472.5 312.6
+               Q461.8 323.6 449.4 329.2 L447.6 338.8 Q447.3 340.4 445.9 339.2
+               L438.6 332.8 Q428.3 335 417.8 334.1 L411.9 341.6
+               Q410.6 343.2 409.8 341.3 L406.4 332.2 Q395.8 329.6 386.1 325
+               L378 330.3 Q376.6 331.1 376.5 329.4 L376 319.9 Q362.4 311.9 352.3 301.1Z"/>
+      <path d="M489.6 345.5 H506.7 C511 345.5 513.2 350.7 509.8 353.8
+               L501.4 361.9 Q498.1 364 495 361.9 L486.5 353.8 C483.1 350.7 485.3 345.5 489.6 345.5Z"/>
+    </g>
+  </g>
+
+  <path id="resting-paw" fill="url(#resting-paw-fur)"
+        d="M252 408.2 C252.3 381.6 273.8 368.5 299.8 369.7
+           C331.5 369.7 358.9 387.9 361.8 409.4
+           C362.6 416.5 358.2 417.5 357.2 423.4
+           Q356.1 429.4 349.8 432.3 Q348.5 425.5 342.8 425
+           Q334.8 424.7 330.4 421.7 Q325.7 429.8 315.6 432.1
+           Q314.5 436.5 309.7 439.6 Q306.7 431.9 301.5 431.3
+           Q291.4 428.6 284.9 421.6 Q280.9 426.2 274.8 427.2
+           Q270.8 427.8 269.4 432.4 Q268.7 434.8 267.1 432.7
+           C263.1 427.5 261.2 424.1 258.9 423 C253.5 420 252 416.8 252 408.2Z"/>
+
+  <g id="hand-and-magnifier">
+    <animateMotion dur="6.4s" repeatCount="indefinite" calcMode="spline"
+                   path="M-9 -2.6 Q0 5.2 9 -2.6"
+                   keyTimes="0; .5; 1" keyPoints="0; 1; 0"
+                   keySplines=".43 0 .57 1; .43 0 .57 1"/>
+    <g id="magnifier-tilt">
+      <animateTransform attributeName="transform" type="rotate" dur="6.4s" repeatCount="indefinite"
+                        values="-3.4 580.3 306.4; 3.4 580.3 306.4; -3.4 580.3 306.4"
+                        calcMode="spline" keyTimes="0; .5; 1"
+                        keySplines=".43 0 .57 1; .43 0 .57 1"/>
+      <g id="magnifier">
+        <rect x="-15" y="46" width="30" height="130" rx="10"
+              transform="translate(580.3 306.4) rotate(-46.2)"/>
+        <circle cx="580.3" cy="306.4" r="69"/>
+        <circle id="lens" cx="580.3" cy="306.4" r="50.25"
+                fill="url(#glass)" stroke="url(#glass-rim)" stroke-width=".34"/>
+        <g id="reflections" fill="#fff">
+          <animateTransform attributeName="transform" type="rotate" dur="6.4s" repeatCount="indefinite"
+                            values="-7 580.3 306.4; 7 580.3 306.4; -7 580.3 306.4"
+                            calcMode="spline" keyTimes="0; .5; 1"
+                            keySplines=".43 0 .57 1; .43 0 .57 1"/>
+          <path d="M543.6 285.8 C547.5 278.3 556.6 270.6 566 268.1"
+                fill="none" stroke="#fff" stroke-width="3.85" stroke-linecap="round"/>
+          <circle cx="540.2" cy="293.3" r="3"/>
+        </g>
+      </g>
+      <path id="holding-paw" fill="url(#holding-paw-fur)"
+            d="M627.7 378.2 C627.7 365.5 639.4 355.2 648.6 346.8
+               C658.6 337.9 671.4 334.8 682.6 335.9
+               C705.6 338 720.8 351.1 729.4 374.1
+               C733.7 385.6 731.8 398.2 723.9 408.7
+               C716.5 418.6 711.3 410.5 705.2 404.4
+               C699.3 398.2 694.7 398.4 690.6 402.1
+               C685.9 408.7 681.4 412.8 672.3 415.3
+               C665.5 417.2 657.9 417.9 653.4 415.7
+               Q648.6 413.4 646.9 417.4 Q644.5 419.6 644.7 412.9
+               C645.6 403.9 642.6 398.8 646.7 391.9
+               C641.9 393.5 635.7 391 631.7 387.5
+               Q631.4 389 629.3 389.5 Q628.6 390.2 627.9 391.4
+               Q626.6 390.8 627.5 386.5 C628.4 383.6 627.7 381 627.7 378.2Z"/>
+    </g>
+  </g>
+
+  <g id="star-eye">
+    <animateMotion dur="6.4s" repeatCount="indefinite" calcMode="spline"
+                   path="M-15 -3 Q0 9 15 -3"
+                   keyTimes="0; .5; 1" keyPoints="0; 1; 0"
+                   keySplines=".43 0 .57 1; .43 0 .57 1"/>
+    <path fill="url(#eye-tint)"
+          d="M568.4 291.3 Q568.4 288.3 571.4 288.9 Q571.9 289 572.4 289.4
+             L585.5 300.7 L601.6 295.8 Q603.7 295.1 604.6 296.5
+             Q605.3 297.4 604.8 298.8 L598 314.7 L607.7 328.5
+             Q608.8 330 607.8 331.5 Q607 332.6 605.5 332.5
+             L588.5 331 L578.3 344.2 Q577.3 345.9 575.7 345.4
+             Q574.2 345.1 573.9 343.7 L570.1 327.1 L554 321.7
+             Q552.4 321.1 552.4 319.5 Q552.4 318 553.8 317.1
+             L568.1 308.4Z"/>
+  </g>
+</svg>

@@ -9,7 +9,7 @@ from __future__ import annotations
 import sys
 
 from PyQt6.QtCore import (
-    Qt, QThread, QTimer,
+    Qt, QTimer,
 )
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
@@ -167,9 +167,10 @@ class TelegramTabMixin:
         )
         self.btn_tg_rotate.clicked.connect(self.tg_rotate_secret)
         btn_row.addWidget(self.btn_tg_rotate)
-        self.btn_tg_update = QPushButton(self._t("Проверить обновления tg-ws-proxy"))
+        self.btn_tg_update = QPushButton(self._t("Обновить прокси"))
         self.btn_tg_update.setObjectName("secondaryBtn")
         self.btn_tg_update.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_tg_update.setToolTip(self._t("Прокси обновляется вместе с Cat Zapret."))
         self.btn_tg_update.clicked.connect(self.tg_force_update)
         btn_row.addWidget(self.btn_tg_update)
         card_lay.addLayout(btn_row)
@@ -298,7 +299,7 @@ class TelegramTabMixin:
         """Engine is embedded as Python code — always 'installed'. Just start
         the proxy if requested. Kept as a thin wrapper so callers don't need
         to know about the architecture change."""
-        if start_after:
+        if start_after and not self._shutdown_requested:
             self._tg_start_safe()
 
     def tg_toggle(self) -> None:
@@ -315,11 +316,7 @@ class TelegramTabMixin:
             QTimer.singleShot(400, lambda: self._tg_set_buttons_enabled(True))
             return
         self._tg_set_buttons_enabled(False)
-        self.config.tg_proxy_enabled = True
-        self.config.save()
-        # Make sure the exe exists, then start.
         self._tg_ensure_installed_then(start_after=True)
-        QTimer.singleShot(400, lambda: self._tg_set_buttons_enabled(True))
 
     def _tg_set_buttons_enabled(self, enabled: bool) -> None:
         """Enable/disable all TG tab buttons to prevent rapid double-clicks
@@ -333,13 +330,10 @@ class TelegramTabMixin:
                 btn.setEnabled(enabled)
 
     def _tg_start_safe(self) -> None:
-        """Start the proxy and update the UI. Surfaces failures as a popup.
-
-        ``start()`` is non-blocking — the engine may fail to bind to the port
-        asynchronously (the error is logged via _run_async, not raised). We
-        schedule a deferred verification 1.5s later; if the engine died, we
-        show a popup so the user knows the start failed.
-        """
+        """Start the proxy and wait asynchronously for its local listener."""
+        if self.tg_runner.is_running():
+            return
+        self._tg_set_buttons_enabled(False)
         try:
             self.tg_runner.start()
         except Exception as exc:  # noqa: BLE001
@@ -355,30 +349,31 @@ class TelegramTabMixin:
             return
         # Refresh the link shortly after start — by then the engine has
         # loaded our persisted config and we know the secret for sure.
-        QTimer.singleShot(1500, self._tg_refresh_link)
         # Verify the engine is still alive 1.5s after start (the engine
         # might have died from a bind error that was only logged).
-        QTimer.singleShot(1500, self._tg_verify_started)
+        QTimer.singleShot(250, self._tg_verify_started)
         self._tg_refresh_status()
 
-    def _tg_verify_started(self) -> None:
-        """Check the engine is still running 1.5s after start. If it died
-        (port busy, firewall block, etc.), surface a popup."""
-        self._tg_set_buttons_enabled(True)
-        if not self.tg_runner.is_running():
-            self.config.tg_proxy_enabled = False
+    def _tg_verify_started(self, remaining_checks: int = 20) -> None:
+        if self._shutdown_requested:
+            return
+        if self.tg_runner.is_ready():
+            self.config.tg_proxy_enabled = True
             self.config.save()
+            self._tg_set_buttons_enabled(True)
             self._tg_refresh_status()
-            StyledPopup(
-                "Telegram",
-                "Прокси не удалось запустить. Возможные причины:\n\n"
-                "• Порт 1443 уже занят другим приложением.\n"
-                "• Брандмауэр блокирует локальные подключения.\n"
-                "• Антивирус заблокировал запуск.\n\n"
-                "Проверьте лог на вкладке «Стратегия → Логи».",
-                self,
-                error_style=True,
-            ).exec()
+            return
+        if self.tg_runner.is_running() and remaining_checks > 0:
+            QTimer.singleShot(250, lambda: self._tg_verify_started(remaining_checks - 1))
+            return
+        self.tg_stop()
+        self._tg_set_buttons_enabled(True)
+        StyledPopup(
+            "Telegram",
+            "Прокси не открыл локальный порт. Проверьте, свободен ли порт, и откройте журнал.",
+            self,
+            error_style=True,
+        ).exec()
 
     def tg_stop(self) -> None:
         """Non-blocking stop. is_running() flips to False immediately so the
@@ -414,8 +409,8 @@ class TelegramTabMixin:
             self.tg_runner.wait_for_stop(timeout=5.0)
             self._tg_refresh_status()
         try:
-            cfg = tg_proxy.regenerate_secret(self._tg_data_dir)
-            self._log(f"[TG] new secret generated: {cfg.secret[:8]}...")
+            tg_proxy.regenerate_secret(self._tg_data_dir)
+            self._log("[TG] new secret generated")
         except Exception as exc:  # noqa: BLE001
             self._tg_set_buttons_enabled(True)
             StyledPopup(
@@ -467,16 +462,13 @@ class TelegramTabMixin:
         """Check that the engine is still running 1.5s after start, and
         surface an error popup if it failed to bind to the port."""
         self._tg_set_buttons_enabled(True)
-        if not self.tg_runner.is_running():
-            StyledPopup(
-                "Telegram",
-                "Прокси не удалось перезапустить — возможно, порт 1443 всё ещё "
-                "занят. Подождите 10–20 секунд и попробуйте снова кнопкой "
-                "«Запустить прокси».",
-                self,
-                error_style=True,
-            ).exec()
+        if not self.tg_runner.is_ready():
+            self._tg_set_buttons_enabled(False)
+            self._tg_verify_started()
             return
+        self.config.tg_proxy_enabled = True
+        self.config.save()
+        self._tg_refresh_status()
         StyledPopup(
             "Telegram",
             "Новый secret сгенерирован, прокси перезапущен.\n\n"
@@ -494,9 +486,13 @@ class TelegramTabMixin:
 
     def _tg_refresh_status(self) -> None:
         running = self.tg_runner.is_running()
-        if running:
+        if self.tg_runner.is_ready():
             self.tg_status_dot.setStyleSheet("color: #37c871; font-size: 18px; padding-top: 2px;")
             self.tg_status_label.setText(self._t("Прокси запущен"))
+            self.btn_tg_toggle.setText(self._t("Остановить прокси"))
+        elif running:
+            self.tg_status_dot.setStyleSheet("color: #d99b30; font-size: 18px; padding-top: 2px;")
+            self.tg_status_label.setText(self._t("Прокси запускается"))
             self.btn_tg_toggle.setText(self._t("Остановить прокси"))
         else:
             self.tg_status_dot.setStyleSheet("color: #ff5c6c; font-size: 18px; padding-top: 2px;")
@@ -505,7 +501,7 @@ class TelegramTabMixin:
         self._tg_refresh_link()
         # Update tray state too.
         if hasattr(self, "tray"):
-            self.tray.set_tg_running(running)
+            self.tray.set_tg_running(self.tg_runner.is_ready())
 
     def _tg_refresh_link(self) -> None:
         """Re-read the proxy config and update the link field + secret display."""
@@ -560,84 +556,5 @@ class TelegramTabMixin:
             ).exec()
 
     def tg_force_update(self) -> None:
-        """Manually check and apply upstream tg-ws-proxy updates.
-
-        Previous builds only *reported* that an update existed, which made the
-        button feel dead. Now manual click downloads and refreshes the embedded
-        Python proxy modules when a newer upstream release is found.
-        """
-        if self._tg_update_thread is not None:
-            return
-        self.btn_tg_update.setText(self._t("Проверяю..."))
-        self.btn_tg_update.setEnabled(False)
-        self.btn_tg_update.repaint()
-        QApplication.processEvents()
-        self._tg_run_update_check(manual=True, apply_update=True)
-
-    def _tg_check_updates_async(self) -> None:
-        """Auto-check on launch and silently apply a newer proxy engine.
-
-        If the proxy modules were already imported in this process, the update
-        is written to disk and a popup asks the user to restart ZapretGUI. If
-        not, the next proxy start uses the refreshed files.
-        """
-        if self._tg_update_thread is not None:
-            return
-        self._tg_run_update_check(manual=False, apply_update=True)
-
-    def _tg_run_update_check(self, manual: bool, apply_update: bool = False) -> None:
-        """Run the tg-ws-proxy update check in a worker thread.
-
-        ``manual=True`` always reports the result. ``manual=False`` stays quiet
-        when everything is current, but logs/applies real updates.
-        """
-        from .workers import TGProxyUpdateWorker
-        worker = TGProxyUpdateWorker(self._tg_data_dir, apply_update=apply_update)
-        thread = QThread(self)
-        self._tg_update_thread = thread
-        self._tg_update_worker = worker
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        self._tg_update_manual = manual
-        self._tg_update_apply = apply_update
-        worker.progress.connect(self._append_log)
-        worker.finished.connect(self._on_tg_update_finished)
-        thread.start()
-
-    def _on_tg_update_finished(self, res) -> None:
-        """Called on the GUI thread when the TG update worker finishes."""
-        if self._tg_update_thread is not None:
-            self._tg_update_thread.quit()
-            self._tg_update_thread.wait()
-            self._tg_update_thread = None
-            self._tg_update_worker = None
-        manual = getattr(self, "_tg_update_manual", False)
-        status = getattr(res, "status", "error")
-        msg = getattr(res, "message", str(res))
-        ok = bool(getattr(res, "ok", False))
-        if hasattr(self, "btn_tg_update"):
-            self.btn_tg_update.setText(self._t("Проверить обновления tg-ws-proxy"))
-            self.btn_tg_update.setEnabled(True)
-            self.btn_tg_update.repaint()
-        self._log("[TG] " + msg)
-        if status == "updated":
-            if self.tg_runner.is_running():
-                self.tg_runner.stop()
-                self.config.tg_proxy_enabled = False
-                self.config.save()
-            self._tg_refresh_status()
-            if manual or getattr(res, "needs_restart", False):
-                StyledPopup(
-                    "Telegram",
-                    msg + "\n\nЕсли прокси уже запускался в этой сессии, перезапустите ZapretGUI, чтобы точно загрузилась новая версия.",
-                    self,
-                ).exec()
-        elif status == "available":
-            if manual:
-                StyledPopup("Telegram", msg, self).exec()
-        elif manual:
-            if ok:
-                StyledPopup("Telegram", msg, self).exec()
-            else:
-                StyledPopup("Telegram", msg, self, error_style=True).exec()
-        self._tg_refresh_status()
+        """Update the bundled proxy through the verified application installer."""
+        self.check_app_update_async()

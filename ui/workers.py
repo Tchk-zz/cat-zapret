@@ -8,6 +8,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 from app.auto_selector import AutoSelectResult, AutoSelector
 from app.strategy_manager import Strategy
+from app.updater import UpdateResult
 
 
 class AutoSelectWorker(QObject):
@@ -53,7 +54,7 @@ class AutoSelectWorker(QObject):
 class UpdateCheckWorker(QObject):
     """Checks GitHub for a newer strategy release."""
 
-    finished = pyqtSignal(object)  # ReleaseInfo or None
+    finished = pyqtSignal(object)  # (status, ReleaseInfo or None)
 
     def __init__(self, zapret_dir):
         super().__init__()
@@ -62,8 +63,7 @@ class UpdateCheckWorker(QObject):
     def run(self) -> None:
         from app import updater
 
-        rel = updater.update_available(self._zapret_dir)
-        self.finished.emit(rel)
+        self.finished.emit(updater.check_update(self._zapret_dir))
 
 
 class CheckWorker(QObject):
@@ -101,46 +101,59 @@ class BootstrapWorker(QObject):
 
 
 class UpdateApplyWorker(QObject):
-    """Downloads the latest Flowseal release and applies it off the UI thread.
-
-    After extraction the updater converts the new .bat into our catalog and
-    deletes the .bat, so the engine keeps running straight from the catalog.
-    """
+    """Fetch and apply a Zapret release while retaining the active engine state."""
 
     progress = pyqtSignal(str)
-    finished = pyqtSignal(str)
+    finished = pyqtSignal(object)
 
-    def __init__(self, zapret_dir, release=None):
+    def __init__(self, zapret_dir, runner, service, release=None):
         super().__init__()
         self._zapret_dir = zapret_dir
         self._release = release
+        self._runner = runner
+        self._service = service
+        self.restart_strategy = None
+        self.restart_service = False
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancelled.set()
+
+    def _pause_engine(self) -> bool:
+        if self._cancelled.is_set():
+            return False
+        if self._runner.is_running():
+            self.restart_strategy = self._runner.current_strategy
+            self._runner.stop()
+            if self._runner.is_running():
+                return False
+        if self._service.is_running():
+            self.restart_service = True
+            self._service.stop()
+            if not self._service.wait_until_stopped():
+                return False
+        return True
 
     def run(self) -> None:
-        # Anything that escapes here would crash the whole PyQt6 app, so we
-        # always turn failures into a finished() message instead.
-        try:
-            from app import updater
+        from app import updater
 
-            if self._release is not None:
-                rel = self._release
-            else:
-                rel = updater.latest_release()
-                if rel is None:
-                    self.finished.emit("Не удалось получить релиз с GitHub. Проверьте интернет.")
-                    return
-                cur = updater._norm(updater.local_version(self._zapret_dir))
-                if cur and updater._norm(rel.tag) == cur:
-                    self.finished.emit("Установлена последняя версия zapret (" + rel.tag + "). Обновление не требуется.")
-                    return
-            if rel is None:
-                self.finished.emit("Не удалось получить релиз с GitHub. Проверьте интернет.")
-                return
-            msg = updater.download_and_apply(
-                rel, self._zapret_dir, on_status=lambda m: self.progress.emit(m)
+        try:
+            status, release = (
+                updater.check_update(self._zapret_dir) if self._release is None
+                else ("update", self._release)
             )
-            self.finished.emit(msg)
-        except Exception as exc:  # noqa: BLE001
-            self.finished.emit("\u041e\u0448\u0438\u0431\u043a\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: " + str(exc))
+            if release is None:
+                result = UpdateResult("failed", "Не удалось получить проверенный ZIP из релизов Flowseal на GitHub.")
+            elif status == "uptodate":
+                result = UpdateResult("unchanged", f"Уже установлен актуальный Zapret от Flowseal ({release.tag}).")
+            else:
+                result = updater.apply_release(
+                    release, self._zapret_dir, on_status=self.progress.emit,
+                    before_write=self._pause_engine,
+                )
+        except Exception as exc:
+            result = UpdateResult("repair_required", f"Ошибка обновления: {exc}")
+        self.finished.emit(result)
 
 
 class ListUpdateWorker(QObject):
@@ -163,33 +176,6 @@ class ListUpdateWorker(QObject):
         except Exception as exc:  # noqa: BLE001
             from app.list_manager import ListUpdateResult
             res = ListUpdateResult(False, message="Ошибка обновления списков: " + str(exc))
-        self.finished.emit(res)
-
-
-class TGProxyUpdateWorker(QObject):
-    """Checks and optionally applies upstream tg-ws-proxy updates."""
-
-    progress = pyqtSignal(str)
-    finished = pyqtSignal(object)  # app.tg_proxy.TGProxyUpdateResult
-
-    def __init__(self, data_dir, apply_update: bool = False):
-        super().__init__()
-        self._data_dir = data_dir
-        self._apply_update = bool(apply_update)
-
-    def run(self) -> None:
-        from app import tg_proxy
-
-        try:
-            res = tg_proxy.check_and_update(
-                self._data_dir,
-                apply_update=self._apply_update,
-                progress_cb=lambda m: self.progress.emit(m),
-            )
-        except Exception as exc:  # noqa: BLE001
-            res = tg_proxy.TGProxyUpdateResult(
-                False, "error", "Ошибка обновления tg-ws-proxy: " + str(exc)
-            )
         self.finished.emit(res)
 
 

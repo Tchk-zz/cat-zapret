@@ -132,7 +132,7 @@ class StartTests(_RunnerCase):
         runner = ProcessRunner(self.dir / "bin" / "absent.exe")
         with self.assertRaises(FileNotFoundError) as ctx:
             runner.start(_Strategy())
-        self.assertIn("winws.exe", str(ctx.exception))
+        self.assertIn("absent.exe", str(ctx.exception))
 
     def test_launch_failure_is_logged_and_raised(self):
         runner = self._runner()

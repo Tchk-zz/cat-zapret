@@ -15,7 +15,7 @@ reach:
 All tests run OFFLINE on the Linux sandbox by stubbing out:
 
   * ``bootstrap._ensure_ready`` — never downloads zapret;
-  * ``MainWindow.check_updates_async`` / ``_tg_check_updates_async`` — no
+  * ``MainWindow.check_updates_async`` — no
     network calls;
   * ``QSystemTrayIcon.show`` — there is no system tray on the CI host.
 
@@ -49,7 +49,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from app.config import AppConfig  # noqa: E402
-from ui.themes_catalog import THEMES, theme_ids  # noqa: E402
+from ui.themes_catalog import theme_ids  # noqa: E402
 
 
 # --- shared fixtures --------------------------------------------------------
@@ -104,7 +104,6 @@ def main_window(qapp, isolated_env, monkeypatch):
     # "no zapret installed yet" state.
     monkeypatch.setattr(mw_mod.MainWindow, "_ensure_ready", lambda self: None)
     monkeypatch.setattr(mw_mod.MainWindow, "check_updates_async", lambda self: None)
-    monkeypatch.setattr(mw_mod.MainWindow, "_tg_check_updates_async", lambda self: None)
     monkeypatch.setattr(mw_mod.MainWindow, "_tg_restore_state", lambda self: None)
     # Tray icon — show() requires a system tray; on headless CI it would
     # warn. Stubbed at the Tray class level so the MainWindow still gets a
@@ -160,7 +159,7 @@ def test_main_window_constructs(main_window):
 
 
 def test_all_themes_apply_without_error(main_window):
-    """Every theme in the catalog (3 presets + 7 image) must apply cleanly.
+    """Every built-in theme must apply cleanly.
 
     Catches:
       * QSS substitution bugs (an unknown colour token in DARK_QSS would
@@ -215,20 +214,10 @@ def test_language_toggle_round_trip(main_window):
 
 
 def test_theme_persists_after_window_rebuild(main_window, isolated_env):
-    """The theme-validation fix from audit Rec #1: the saved theme must
-    survive a fresh AppConfig.load(). We pick an image theme, save it,
-    reload the config, and verify the same id comes back."""
-    # Pick the first image theme (e.g. "mist").
-    image_theme = next(t.id for t in THEMES if t.group == "image")
-    main_window._toggle_theme(image_theme, checked=True)
-    main_window.config.save()
-    # Reload from disk.
-    reloaded = AppConfig.load()
-    assert reloaded.theme == image_theme, (
-        f"Theme {image_theme!r} did not persist; reload gave {reloaded.theme!r}. "
-        f"This is the audit Rec #1 regression — the GUI was filtering image "
-        f"theme ids against only ('purple','light','dark')."
-    )
+    main_window._toggle_theme("dark")
+    assert AppConfig.load().theme == "dark"
+    main_window._toggle_theme("mist")
+    assert AppConfig.load().theme == "purple"
 
 
 def test_tg_dc_ip_field_round_trips_to_runner(main_window):
@@ -299,3 +288,61 @@ def test_tray_menu_has_tg_submenu(main_window):
     assert len(actions) >= 5, (
         f"Tray TG submenu has only {len(actions)} actions, expected >= 5"
     )
+
+def test_dark_settings_controls_fit_and_survive_theme_changes(main_window, qtbot):
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QFont
+    from PyQt6.QtWidgets import QFrame
+    from ui.theme import load_app_fonts
+
+    win = main_window
+    win.setFont(QFont(load_app_fonts()))
+    win.show()
+    win.tabs.setCurrentIndex(1)
+    win._toggle_theme("dark")
+    controls = (win.btn_update_app, win.btn_force_update, win.btn_update_lists,
+                win.btn_hosts_dialog, win.btn_lang, win.btn_theme_select)
+    page = win._settings_dark_page
+    for width, height, language, two_columns in (
+        (1240, 900, "ru", True),
+        (1240, 900, "en", True),
+        (940, 700, "ru", False),
+    ):
+        win.setFixedSize(width, height)
+        win.lang = language
+        win._apply_language()
+        qtbot.wait(60)
+        assert page._two_columns is two_columns
+        upper_left, upper_right, lower_left, lower_right = (
+            panel.geometry() for panel in page.panels
+        )
+        if two_columns:
+            assert upper_left.top() == upper_right.top()
+            assert upper_left.bottom() == upper_right.bottom()
+            assert lower_left.top() == lower_right.top()
+            assert lower_left.bottom() == lower_right.bottom()
+            assert upper_left.left() == lower_left.left()
+            assert abs(upper_left.width() - upper_right.width()) <= 1
+            assert upper_right.right() == lower_right.right()
+            for row, panels in ((upper_left, page.panels[:2]), (lower_left, page.panels[2:])):
+                assert row.height() <= max(panel.sizeHint().height() for panel in panels) + 1
+            assert lower_left.height() < upper_left.height()
+            footer = page.findChild(QFrame, "darkSettingsVersions")
+            assert footer.y() - lower_left.bottom() - 1 == page.content_layout.spacing()
+        else:
+            assert upper_left.bottom() < upper_right.top() < lower_left.top() < lower_right.top()
+        rects = []
+        for button in controls:
+            rect = button.rect().translated(button.mapTo(page.widget(), QPoint()))
+            assert button.isVisible() and button.width() >= button.sizeHint().width()
+            assert rect.right() < page.viewport().width()
+            assert all(not rect.intersects(existing) for existing in rects)
+            rects.append(rect)
+    for theme, target in (
+        ("light", win._settings_legacy_page),
+        ("purple", win._settings_legacy_page),
+        ("dark", page),
+    ):
+        win._toggle_theme(theme)
+        assert win._settings_pages.currentWidget() is target
+        qtbot.waitUntil(lambda: all(button.isVisible() for button in controls))

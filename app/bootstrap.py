@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import updater
+from .engine import LUA_ENGINE, LUA_RUNTIME_FILES, engine_path
 
 # Placeholder user lists that Flowseal's service.bat creates on first run.
 # winws.exe aborts with "cannot access ipset file ...-user.txt" if they are
@@ -150,7 +151,10 @@ def ensure_builtin_strategies(zapret_dir: Path) -> None:
 def is_installed(zapret_dir: Path) -> bool:
     """True if a usable zapret install exists in *zapret_dir*."""
     try:
-        if not (zapret_dir / "bin" / "winws.exe").exists():
+        core = engine_path(zapret_dir)
+        if not core.is_file():
+            return False
+        if core.name == LUA_ENGINE and any(not (zapret_dir / name).is_file() for name in LUA_RUNTIME_FILES):
             return False
         # A working install needs winws.exe plus a strategy source: our own
         # strategies.json catalog (the normal state once .bat are converted and
@@ -193,7 +197,7 @@ def bundled_zapret_dir() -> Optional[Path]:
     candidates.append(root / "vendor" / "zapret")
     for c in candidates:
         try:
-            if (c / "bin" / "winws.exe").exists() and any(c.glob("*.bat")):
+            if engine_path(c).is_file() and any(c.glob("*.bat")):
                 return c
         except OSError:
             continue
@@ -312,6 +316,6 @@ def ensure_zapret(
     _finalize_install(zapret_dir)
 
     if not is_installed(zapret_dir):
-        return "\u0417\u0430\u0433\u0440\u0443\u0437\u043a\u0430 \u0437\u0430\u0432\u0435\u0440\u0448\u0438\u043b\u0430\u0441\u044c, \u043d\u043e winws.exe \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d. " + msg
+        return "\u0417\u0430\u0433\u0440\u0443\u0437\u043a\u0430 \u0437\u0430\u0432\u0435\u0440\u0448\u0438\u043b\u0430\u0441\u044c, \u043d\u043e \u044f\u0434\u0440\u043e Zapret \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u043e. " + msg
     report("\u0413\u043e\u0442\u043e\u0432\u043e.")
     return "ok"

@@ -82,8 +82,8 @@ jobs:
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File fetch_zapret.ps1
           if ($LASTEXITCODE -ne 0) { throw "fetch_zapret.ps1 failed with $LASTEXITCODE" }
-          if (-not (Test-Path "vendor/zapret/bin/winws.exe")) {
-            throw "vendor/zapret/bin/winws.exe is missing after fetch_zapret.ps1"
+          if (-not (Test-Path "vendor/zapret/bin/winws.exe") -and -not (Test-Path "vendor/zapret/bin/winws2.exe")) {
+            throw "Zapret executable is missing after fetch_zapret.ps1"
           }
 
       # build.bat / build_installer.bat are deliberately not used here: they are

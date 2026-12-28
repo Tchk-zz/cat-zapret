@@ -19,36 +19,24 @@ the engine thread to finish (max 5s). This way the GUI thread never freezes.
 ``is_running()`` immediately reflects the user's intent (False right after
 stop), even if the engine thread is still cleaning up.
 
-We still ship the optional ``ensure_installed``/``latest_release`` helpers for
-backwards-compatibility — they no longer download ``TgWsProxy.exe``; instead
-they are placeholders so callers don't crash if they invoke them.
+The engine ships with the application and is updated by its installer.
 """
 from __future__ import annotations
 
 import asyncio
-import io
 import json
 import ipaddress
 import importlib
 import logging
 import logging.handlers
 import os
-import shutil
-import stat
 import sys
-import tempfile
 import threading
 import time
 import re
-import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
-
-try:
-    import requests
-except ImportError:  # pragma: no cover
-    requests = None  # type: ignore
 
 from .applog import get_logger
 
@@ -60,19 +48,10 @@ DEFAULT_PORT = 1443
 
 # File where we persist our proxy instance's config so the GUI can show the
 # secret/link. The upstream engine accepts a secret via --secret; if none is
-# provided it auto-generates one and logs it. We persist a generated secret
+# provided it auto-generates one. We persist a generated secret
 # ourselves so the link stays stable across restarts.
 CONFIG_FILENAME = "tg_proxy_config.json"
 LOG_FILENAME = "tg_proxy.log"
-
-_TG_UPDATE_MAX_DOWNLOAD = 50 * 1024 * 1024
-_TG_UPDATE_MAX_FILES = 256
-_TG_UPDATE_MAX_UNCOMPRESSED = 32 * 1024 * 1024
-_TG_UPDATE_MAX_MEMBER = 8 * 1024 * 1024
-_TG_REQUIRED_MODULES = {
-    "_aes.py", "balancer.py", "bridge.py", "config.py", "fake_tls.py",
-    "pool.py", "raw_websocket.py", "stats.py", "tg_ws_proxy.py", "utils.py",
-}
 
 # User-facing log anti-spam. When Cloudflare returns HTTP 429 or times out,
 # tg-ws-proxy can emit the same fallback failure for every Telegram connection.
@@ -144,9 +123,9 @@ class _TGGuiLogDeduper:
 
 
 # Upstream GitHub repo (used by the "Check for updates" feature).
-REPO = "Flowseal/tg-ws-proxy"
-LATEST_API = "https://api.github.com/repos/" + REPO + "/releases/latest"
-RELEASES_URL = "https://github.com/" + REPO + "/releases"
+BUNDLED_ENGINE_PACKAGE = "app.tg_proxy_engine"
+_FALLBACK_ONLY_TOKEN = "__fallback_only__"
+_FALLBACK_ONLY_INPUTS = {"fallback-only", "fallback_only", "fallback", "none", "clear", "empty", "off", "disabled"}
 
 
 @dataclass
@@ -156,28 +135,6 @@ class TGProxyConfig:
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
     secret: str = ""
-
-
-@dataclass
-class TGProxyReleaseInfo:
-    tag: str
-    name: str
-    zip_url: str
-    html_url: str
-
-
-@dataclass
-class TGProxyUpdateResult:
-    ok: bool
-    status: str  # updated | up_to_date | available | error
-    message: str
-    tag: str = ""
-    current: str = ""
-    needs_restart: bool = False
-
-
-_FALLBACK_ONLY_TOKEN = "__fallback_only__"
-_FALLBACK_ONLY_INPUTS = {"fallback-only", "fallback_only", "fallback", "none", "clear", "empty", "off", "disabled"}
 
 
 def _default_dc_ips():
@@ -297,16 +254,6 @@ def tg_proxy_dir(data_dir: Path) -> Path:
     return Path(data_dir) / "tg-ws-proxy"
 
 
-def runtime_engine_dir(data_dir: Path) -> Path:
-    """Writable engine override directory.
-
-    The bundled engine inside ``app/tg_proxy_engine`` cannot be modified in a
-    PyInstaller exe. Updates therefore go here and are imported as a normal
-    Python package before falling back to the bundled copy.
-    """
-    return tg_proxy_dir(data_dir) / "engine" / "tg_proxy_engine_runtime"
-
-
 def config_path(data_dir: Path) -> Path:
     return tg_proxy_dir(data_dir) / CONFIG_FILENAME
 
@@ -324,412 +271,9 @@ def is_installed(data_dir: Path) -> bool:
 
 
 def local_version(data_dir: Path) -> str:
-    """Return the embedded tg-ws-proxy engine version.
+    from app.tg_proxy_engine import __version__
 
-    Do not import ``app.tg_proxy_engine`` here: importing the package before an
-    update would cache the old ``__version__`` in memory and make a freshly
-    downloaded engine look stale until the whole GUI restarts. Reading the
-    package VERSION file directly keeps update checks accurate.
-    """
-    try:
-        rp = runtime_engine_dir(data_dir) / "VERSION"
-        if rp.exists():
-            text = rp.read_text(encoding="utf-8", errors="ignore").strip()
-            if text:
-                return text
-    except Exception:
-        # Not fatal: we fall through to the bundled engine below. Logged at
-        # debug level because a missing runtime copy is the normal state
-        # before the first update.
-        _log.debug("could not read the updated engine VERSION file", exc_info=True)
-    try:
-        p = Path(__file__).resolve().parent / "tg_proxy_engine" / "VERSION"
-        if p.exists():
-            text = p.read_text(encoding="utf-8", errors="ignore").strip()
-            if text:
-                return text
-    except Exception:
-        _log.debug("could not read the bundled engine VERSION file", exc_info=True)
-    try:
-        from app.tg_proxy_engine import __version__
-        return __version__
-    except Exception:
-        # Every source failed, so the version is unknown. That silently
-        # disables update checks (an empty version never compares as older),
-        # which is exactly the kind of dead end that needs a trace.
-        _log.warning("engine version could not be determined from any source", exc_info=True)
-        return ""
-
-
-def save_local_version(data_dir: Path, tag: str) -> None:
-    """Persist the embedded engine version marker."""
-    try:
-        p = runtime_engine_dir(data_dir) / "VERSION"
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(_norm(tag), encoding="utf-8")
-    except OSError:
-        # The engine was updated but the marker was not written, so the next
-        # check will offer the very same update again. Worth a warning.
-        _log.warning("could not save the engine version marker %s", tag, exc_info=True)
-
-
-def _version_key(v: str) -> tuple:
-    """Comparable semantic-ish version key: v1.8.1 > v1.7.3."""
-    import re
-    nums = [int(x) for x in re.findall(r"\d+", _norm(v))]
-    while len(nums) < 3:
-        nums.append(0)
-    return tuple(nums[:4])
-
-
-def _release_from_json(data: dict) -> Optional[TGProxyReleaseInfo]:
-    tag = data.get("tag_name", "") or data.get("name", "")
-    zip_url = data.get("zipball_url", "")
-    if not tag or not zip_url:
-        return None
-    return TGProxyReleaseInfo(
-        tag=tag,
-        name=data.get("name", tag),
-        zip_url=zip_url,
-        html_url=data.get("html_url", RELEASES_URL),
-    )
-
-
-def latest_release(timeout: float = 10.0) -> Optional[TGProxyReleaseInfo]:
-    """Fetch the newest upstream tg-ws-proxy release from GitHub.
-
-    We intentionally query the releases list and select the highest semantic
-    tag instead of trusting GitHub's single ``/latest`` flag. Upstream has had
-    cases where mirrors/indexes show a newer tag while the GitHub "Latest"
-    label lags behind; selecting by version makes the button less confusing.
-    """
-    if requests is None:
-        return None
-    try:
-        r = requests.get(
-            "https://api.github.com/repos/" + REPO + "/releases?per_page=30",
-            timeout=timeout,
-            headers={
-                "Accept": "application/vnd.github+json",
-                "User-Agent": "ZapretGUI-tg-proxy",
-            },
-        )
-        r.raise_for_status()
-        releases = r.json()
-        if isinstance(releases, list):
-            candidates = []
-            for item in releases:
-                if not isinstance(item, dict) or item.get("draft"):
-                    continue
-                rel = _release_from_json(item)
-                if rel is not None:
-                    candidates.append(rel)
-            if candidates:
-                return max(candidates, key=lambda rel: _version_key(rel.tag))
-    except Exception:
-        # The release list failed; the /latest endpoint below is tried next,
-        # so this alone is not user-visible. Debug level keeps launch-time
-        # checks on a flaky network from filling the log.
-        _log.debug("the GitHub release list request failed", exc_info=True)
-    try:
-        r = requests.get(
-            LATEST_API,
-            timeout=timeout,
-            headers={
-                "Accept": "application/vnd.github+json",
-                "User-Agent": "ZapretGUI-tg-proxy",
-            },
-        )
-        r.raise_for_status()
-        data = r.json()
-        if isinstance(data, dict):
-            return _release_from_json(data)
-    except Exception:
-        # Both endpoints are gone, so "no updates" is now indistinguishable
-        # from "could not check". Rate limiting (HTTP 403/429) lands here and
-        # is the usual cause, so record it.
-        _log.warning("could not check for engine updates on GitHub", exc_info=True)
-    return None
-
-
-def _rel_tag(rel) -> str:
-    if isinstance(rel, TGProxyReleaseInfo):
-        return rel.tag
-    if isinstance(rel, dict):
-        return rel.get("tag_name", "") or rel.get("name", "")
-    return getattr(rel, "tag", "") or getattr(rel, "name", "") or ""
-
-
-def update_available(data_dir: Path):
-    """Return release info if a newer engine version is on GitHub, else None.
-
-    Kept compatible with older tests/callers that monkeypatch ``latest_release``
-    to return raw GitHub JSON dicts.
-    """
-    rel = latest_release()
-    if rel is None:
-        return None
-    cur = local_version(data_dir)
-    tag = _rel_tag(rel)
-    if not tag:
-        return None
-    if cur and _version_key(tag) <= _version_key(cur):
-        return None
-    return rel
-
-
-def _norm(v: str) -> str:
-    """Normalise a version string for comparison: trim, strip leading v/V."""
-    return (v or "").strip().lstrip("vV").strip()
-
-
-def _common_root(names) -> str:
-    norm = [n.replace("\\", "/") for n in names if n and not n.startswith("__MACOSX")]
-    if not norm:
-        return ""
-    tops = {n.split("/")[0] for n in norm}
-    if len(tops) == 1:
-        only = next(iter(tops))
-        if any(n.startswith(only + "/") for n in norm):
-            return only + "/"
-    return ""
-
-
-def _bundled_engine_package_dir() -> Path:
-    return Path(__file__).resolve().parent / "tg_proxy_engine"
-
-
-def _runtime_engine_parent(data_dir: Path) -> Path:
-    return runtime_engine_dir(data_dir).parent
-
-
-def _engine_modules_loaded() -> bool:
-    import sys as _sys
-    return any(
-        name.startswith("app.tg_proxy_engine.") or name.startswith("tg_proxy_engine_runtime.")
-        for name in _sys.modules
-    )
-
-
-def _runtime_engine_package(data_dir: Path) -> Optional[str]:
-    pkg_dir = runtime_engine_dir(data_dir)
-    if not (pkg_dir / "tg_ws_proxy.py").exists():
-        return None
-    parent = str(_runtime_engine_parent(data_dir))
-    if parent not in sys.path:
-        sys.path.insert(0, parent)
-    return "tg_proxy_engine_runtime"
-
-
-def _engine_package_name(data_dir: Path) -> str:
-    return _runtime_engine_package(data_dir) or "app.tg_proxy_engine"
-
-
-def download_and_apply_update(
-    rel: TGProxyReleaseInfo,
-    data_dir: Path,
-    timeout: float = 60.0,
-    progress_cb: Optional[Callable[[str], None]] = None,
-) -> TGProxyUpdateResult:
-    """Download upstream source zip and refresh embedded proxy modules.
-
-    The upstream project is Python. For the source distribution we copy only
-    ``proxy/*.py`` into our embedded package and keep our own ``__init__.py`` /
-    integration wrapper. If the proxy modules were already imported in this
-    process, the new files are written but the user must restart ZapretGUI for
-    Python to load them cleanly.
-    """
-    if requests is None:
-        return TGProxyUpdateResult(False, "error", "Модуль requests не установлен.")
-    if progress_cb:
-        progress_cb("Загрузка tg-ws-proxy " + rel.tag + "...")
-    try:
-        r = requests.get(
-            rel.zip_url,
-            timeout=timeout,
-            headers={"User-Agent": "ZapretGUI-tg-proxy"},
-        )
-        r.raise_for_status()
-        raw_length = getattr(r, "headers", {}).get("Content-Length", "0")
-        try:
-            content_length = int(raw_length or 0)
-        except (TypeError, ValueError):
-            content_length = 0
-        if content_length > _TG_UPDATE_MAX_DOWNLOAD:
-            raise ValueError("архив tg-ws-proxy слишком большой")
-        payload = r.content
-        if len(payload) > _TG_UPDATE_MAX_DOWNLOAD:
-            raise ValueError("архив tg-ws-proxy слишком большой")
-    except Exception as exc:  # noqa: BLE001
-        return TGProxyUpdateResult(
-            False,
-            "error",
-            "Ошибка загрузки tg-ws-proxy: " + str(exc),
-            tag=rel.tag,
-        )
-
-    runtime_package = runtime_engine_dir(data_dir)
-    runtime_parent = runtime_package.parent
-    runtime_parent.mkdir(parents=True, exist_ok=True)
-    # Build a complete package away from the live one. Only after validation do
-    # we swap directories, so a crash cannot leave a half-old/half-new engine.
-    package_dir = Path(tempfile.mkdtemp(prefix=".tg-engine-update-", dir=runtime_parent))
-    # The runtime package needs an __init__.py for relative imports inside the
-    # upstream proxy modules. Keep it tiny and version-file based.
-    init_py = package_dir / "__init__.py"
-    if not init_py.exists():
-        init_py.write_text(
-            "from pathlib import Path\n"
-            "def _read_version():\n"
-            "    p = Path(__file__).resolve().parent / 'VERSION'\n"
-            "    return p.read_text(encoding='utf-8').strip() if p.exists() else '0.0.0'\n"
-            "__version__ = _read_version()\n",
-            encoding="utf-8",
-        )
-    copied = 0
-    copied_names = set()
-    skipped = 0
-    was_loaded = _engine_modules_loaded()
-    try:
-        with zipfile.ZipFile(io.BytesIO(payload)) as zf:
-            infos = zf.infolist()
-            if len(infos) > _TG_UPDATE_MAX_FILES:
-                raise ValueError("слишком много файлов в архиве")
-            if sum(info.file_size for info in infos) > _TG_UPDATE_MAX_UNCOMPRESSED:
-                raise ValueError("распакованный архив превышает безопасный размер")
-            if any(info.file_size > _TG_UPDATE_MAX_MEMBER for info in infos):
-                raise ValueError("файл в архиве превышает безопасный размер")
-            if any(info.flag_bits & 0x1 for info in infos):
-                raise ValueError("зашифрованный архив не поддерживается")
-            for info in infos:
-                mode = (info.external_attr >> 16) & 0xFFFF
-                if stat.S_ISLNK(mode):
-                    raise ValueError(
-                        "символическая ссылка в архиве: " + info.filename
-                    )
-            root = _common_root([info.filename for info in infos])
-            seen_module_names = set()
-            for member in zf.namelist():
-                norm = member.replace("\\", "/")
-                rel_path = norm[len(root):] if root and norm.startswith(root) else norm
-                if not rel_path or norm.endswith("/"):
-                    continue
-                if not rel_path.startswith("proxy/") or not rel_path.endswith(".py"):
-                    continue
-                name = rel_path.split("/", 1)[1]
-                if not name or "/" in name or name == "__init__.py":
-                    skipped += 1
-                    continue
-                name_key = name.casefold()
-                if name_key in seen_module_names:
-                    raise ValueError(
-                        "дублирующее имя модуля в архиве: " + name
-                    )
-                seen_module_names.add(name_key)
-                target = package_dir / name
-                tmp = target.with_suffix(target.suffix + ".tmp")
-                tmp.write_bytes(zf.read(member))
-                os.replace(tmp, target)
-                copied += 1
-                copied_names.add(name)
-                if progress_cb:
-                    progress_cb("Обновлён TG module: " + name)
-            # Keep upstream license close to the embedded engine.
-            for member in zf.namelist():
-                norm = member.replace("\\", "/")
-                rel_path = norm[len(root):] if root and norm.startswith(root) else norm
-                if rel_path == "LICENSE":
-                    (package_dir / "LICENSE").write_bytes(zf.read(member))
-                    break
-    except zipfile.BadZipFile:
-        shutil.rmtree(package_dir, ignore_errors=True)
-        return TGProxyUpdateResult(False, "error", "Скачанный архив tg-ws-proxy повреждён.", tag=rel.tag)
-    except Exception as exc:  # noqa: BLE001
-        shutil.rmtree(package_dir, ignore_errors=True)
-        return TGProxyUpdateResult(False, "error", "Ошибка распаковки tg-ws-proxy: " + str(exc), tag=rel.tag)
-
-    # Upstream currently disables TLS certificate verification to support
-    # fronting. That is not acceptable for an auto-downloaded in-process
-    # component: keep SNI support but require a valid certificate for that SNI.
-    raw_ws = package_dir / "raw_websocket.py"
-    try:
-        raw_text = raw_ws.read_text(encoding="utf-8")
-        raw_text = raw_text.replace("_ssl_ctx.check_hostname = False", "_ssl_ctx.check_hostname = True")
-        raw_text = raw_text.replace("_ssl_ctx.verify_mode = ssl.CERT_NONE", "_ssl_ctx.verify_mode = ssl.CERT_REQUIRED")
-        if "ssl.CERT_NONE" in raw_text:
-            raise ValueError("upstream пытается отключить проверку TLS")
-        raw_ws.write_text(raw_text, encoding="utf-8")
-    except Exception as exc:  # noqa: BLE001
-        shutil.rmtree(package_dir, ignore_errors=True)
-        return TGProxyUpdateResult(False, "error", "Безопасная настройка TLS tg-ws-proxy не применена: " + str(exc), tag=rel.tag)
-
-    missing = sorted(_TG_REQUIRED_MODULES - copied_names)
-    if copied <= 0 or missing:
-        shutil.rmtree(package_dir, ignore_errors=True)
-        detail = ", ".join(missing) if missing else "proxy/*.py"
-        return TGProxyUpdateResult(False, "error", "Неполный архив tg-ws-proxy, отсутствуют: " + detail, tag=rel.tag)
-
-    # Stage the version marker with the package. It must become visible in the
-    # same atomic directory swap as the modules, never in a later best-effort
-    # write that could leave new code reporting an old version.
-    try:
-        (package_dir / "VERSION").write_text(
-            _norm(rel.tag), encoding="utf-8"
-        )
-    except OSError as exc:
-        shutil.rmtree(package_dir, ignore_errors=True)
-        return TGProxyUpdateResult(
-            False,
-            "error",
-            "Не удалось подготовить VERSION tg-ws-proxy: " + str(exc),
-            tag=rel.tag,
-        )
-
-    # Compile every module before touching the active package. This catches a
-    # truncated or incompatible source archive while rollback is still trivial.
-    try:
-        for module_path in package_dir.glob("*.py"):
-            compile(module_path.read_text(encoding="utf-8"), str(module_path), "exec")
-    except Exception as exc:  # noqa: BLE001
-        shutil.rmtree(package_dir, ignore_errors=True)
-        return TGProxyUpdateResult(False, "error", "Проверка модулей tg-ws-proxy не пройдена: " + str(exc), tag=rel.tag)
-
-    backup = runtime_package.with_name(runtime_package.name + ".backup")
-    try:
-        shutil.rmtree(backup, ignore_errors=True)
-        if runtime_package.exists():
-            os.replace(runtime_package, backup)
-        os.replace(package_dir, runtime_package)
-    except Exception as exc:  # noqa: BLE001
-        if backup.exists() and not runtime_package.exists():
-            os.replace(backup, runtime_package)
-        shutil.rmtree(package_dir, ignore_errors=True)
-        return TGProxyUpdateResult(False, "error", "Не удалось атомарно установить tg-ws-proxy: " + str(exc), tag=rel.tag)
-    shutil.rmtree(backup, ignore_errors=True)
-
-    save_local_version(data_dir, rel.tag)
-    msg = f"tg-ws-proxy обновлён до {_norm(rel.tag)}: {copied} модулей."
-    if skipped:
-        msg += f" Пропущено: {skipped}."
-    if was_loaded:
-        msg += " Перезапустите ZapretGUI, чтобы Python загрузил новую версию движка."
-    return TGProxyUpdateResult(True, "updated", msg, tag=rel.tag, current=_norm(rel.tag), needs_restart=was_loaded)
-
-
-def check_and_update(
-    data_dir: Path,
-    apply_update: bool = False,
-    progress_cb: Optional[Callable[[str], None]] = None,
-) -> TGProxyUpdateResult:
-    cur = local_version(data_dir)
-    rel = latest_release()
-    if rel is None:
-        return TGProxyUpdateResult(False, "error", "Не удалось проверить обновление tg-ws-proxy. Проверьте интернет/GitHub.", current=cur)
-    if cur and _version_key(rel.tag) <= _version_key(cur):
-        return TGProxyUpdateResult(True, "up_to_date", f"У вас последняя версия tg-ws-proxy: {cur}.", tag=rel.tag, current=cur)
-    if not apply_update:
-        return TGProxyUpdateResult(True, "available", f"Доступна новая версия tg-ws-proxy: {rel.tag} (у вас {cur or 'unknown'}).", tag=rel.tag, current=cur)
-    return download_and_apply_update(rel, data_dir, progress_cb=progress_cb)
+    return __version__
 
 
 def ensure_installed(
@@ -772,7 +316,10 @@ def _ensure_config(data_dir: Path) -> TGProxyConfig:
     if p.exists():
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-            host = str(data.get("host") or DEFAULT_HOST).strip() or DEFAULT_HOST
+            if not isinstance(data, dict):
+                raise ValueError("Telegram proxy settings must be a JSON object")
+            original_host = data.get("host")
+            host = original_host if original_host in ("127.0.0.1", "::1") else DEFAULT_HOST
             try:
                 port = int(data.get("port") or DEFAULT_PORT)
             except (TypeError, ValueError):
@@ -783,7 +330,8 @@ def _ensure_config(data_dir: Path) -> TGProxyConfig:
             if not _valid_secret(secret):
                 secret = _generate_secret()
             cfg = TGProxyConfig(host=host, port=port, secret=secret)
-            _save_config(data_dir, cfg)
+            if host != original_host or port != data.get("port") or secret != data.get("secret"):
+                _save_config(data_dir, cfg)
             return cfg
         except (OSError, ValueError, TypeError):
             # Broken/unreadable config: a fresh secret is generated below, so
@@ -798,25 +346,17 @@ def _ensure_config(data_dir: Path) -> TGProxyConfig:
     return cfg
 
 
-def _save_config(data_dir: Path, cfg: TGProxyConfig) -> None:
+def _save_config(data_dir: Path, cfg: TGProxyConfig, *, strict: bool = False) -> None:
+    from .config import write_json_atomically
+
     try:
-        tg_proxy_dir(data_dir).mkdir(parents=True, exist_ok=True)
-        config_path(data_dir).write_text(
-            json.dumps(
-                {
-                    "host": cfg.host,
-                    "port": cfg.port,
-                    "secret": cfg.secret,
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
+        write_json_atomically(config_path(data_dir), {
+            "host": cfg.host, "port": cfg.port, "secret": cfg.secret,
+        })
     except OSError:
-        # The link/secret shown in the GUI will not survive a restart.
-        _log.warning(
-            "could not save the Telegram proxy config in %s", data_dir, exc_info=True
-        )
+        _log.warning("could not save the Telegram proxy config in %s", data_dir, exc_info=True)
+        if strict:
+            raise
 
 
 def read_config(data_dir: Path) -> TGProxyConfig:
@@ -833,7 +373,7 @@ def regenerate_secret(data_dir: Path) -> TGProxyConfig:
     """
     cfg = _ensure_config(data_dir)
     cfg.secret = _generate_secret()
-    _save_config(data_dir, cfg)
+    _save_config(data_dir, cfg, strict=True)
     return cfg
 
 
@@ -928,6 +468,16 @@ class TGProxyRunner:
                 return False
             return self._started and self._thread is not None and self._thread.is_alive()
 
+    def is_ready(self) -> bool:
+        """Report a bound listener for this runner."""
+        with self._lock:
+            if not self.is_running() or self._loop is None:
+                return False
+            package = BUNDLED_ENGINE_PACKAGE
+            engine = sys.modules.get(package + ".tg_ws_proxy")
+            server = getattr(engine, "_server_instance", None)
+            return server is not None and server.is_serving()
+
     def pid(self) -> Optional[int]:
         # No separate process — return our own PID for diagnostics.
         return os.getpid() if self.is_running() else None
@@ -945,9 +495,10 @@ class TGProxyRunner:
         with self._lock:
             if self.is_running():
                 return os.getpid()
-            # If a previous engine thread is still winding down, leave it —
-            # the daemon joiner will reap it. Start a fresh thread now.
+            previous = self._thread
             self._stopping = False
+            self._loop = None
+            self._stop_event = None
             # Load (or generate) the config so we know which port/host/secret
             # the engine should listen on.
             self._cfg = _ensure_config(self.data_dir)
@@ -956,26 +507,23 @@ class TGProxyRunner:
             )
             self._started = True
             self._thread = threading.Thread(
-                target=self._run_thread, name="tg-ws-proxy", daemon=True
+                target=self._run_thread, args=(previous,), name="tg-ws-proxy", daemon=True
             )
             self._thread.start()
             return os.getpid()
 
-    def _run_thread(self) -> None:
-        """Background thread entry point — runs the asyncio engine.
-
-        Critical: we capture the loop in a LOCAL variable and only clear the
-        shared ``self._loop`` / ``self._stop_event`` if THIS thread still owns
-        the slot. Otherwise a rapid stop+start (e.g. ``tg_rotate_secret``)
-        would let the old thread's finally block clobber the new engine's
-        state — the runner would lose all references to the running engine.
-        """
+    def _run_thread(self, previous: Optional[threading.Thread] = None) -> None:
+        """Wait for the previous listener before reusing the engine's globals."""
         loop: Optional[asyncio.AbstractEventLoop] = None
         my_thread = threading.current_thread()
         try:
+            if previous is not None:
+                previous.join()
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             with self._lock:
+                if self._thread is not my_thread or self._stopping:
+                    return
                 self._loop = loop
                 self._stop_event = asyncio.Event()
                 my_stop_event = self._stop_event
@@ -1014,13 +562,14 @@ class TGProxyRunner:
             # Only clear shared state if THIS thread still owns the slot —
             # a newer engine may already have replaced us.
             with self._lock:
+                notify_exit = self._thread is my_thread and not self._stopping
                 if self._thread is my_thread:
                     self._loop = None
                     self._stop_event = None
                     self._started = False
             self.log("[TG] Engine stopped.")
             cb = self._on_exit
-            if cb is not None and not self._stopping:
+            if cb is not None and notify_exit:
                 try:
                     cb(0)
                 except Exception:
@@ -1036,7 +585,7 @@ class TGProxyRunner:
         watches it and exits cleanly when set.
         """
         try:
-            pkg = _engine_package_name(self.data_dir)
+            pkg = BUNDLED_ENGINE_PACKAGE
             engine = importlib.import_module(pkg + ".tg_ws_proxy")
             cfg_mod = importlib.import_module(pkg + ".config")
             proxy_config = cfg_mod.proxy_config
@@ -1097,6 +646,8 @@ class TGProxyRunner:
                 if getattr(old_h, "_tg_gui", False):
                     old_h.setLevel(logging.INFO)
             if not any(getattr(h, "_tg_gui", False) for h in engine_log.handlers):
+                runner = self
+
                 class _GuiHandler(logging.Handler):
                     def __init__(self, cb, dedupe):
                         super().__init__()
@@ -1106,6 +657,9 @@ class TGProxyRunner:
                     def emit(self, record):
                         try:
                             raw = record.getMessage()
+                            cfg = runner.current_config()
+                            if cfg is not None and cfg.secret:
+                                raw = raw.replace(cfg.secret, "[redacted]")
                             ok, msg = self._dedupe.should_emit(raw)
                             if ok:
                                 self._cb("[TG] " + msg)
@@ -1136,7 +690,7 @@ class TGProxyRunner:
             # stays empty and looks broken to the user. Record why.
             _log.warning("could not attach the engine log handler", exc_info=True)
 
-        self.log(f"[TG] Listening on {cfg.host}:{cfg.port} (secret: {cfg.secret[:8]}...)")
+        self.log(f"[TG] Binding local proxy on {cfg.host}:{cfg.port}")
         try:
             await engine._run(stop_event)
         except Exception as exc:
@@ -1156,7 +710,7 @@ class TGProxyRunner:
             # watches this event and returns cleanly.
             ev = self._stop_event
             loop = self._loop
-            if ev is not None and loop is not None and loop.is_running():
+            if ev is not None and loop is not None and not loop.is_closed():
                 try:
                     loop.call_soon_threadsafe(ev.set)
                 except Exception:

@@ -1,32 +1,4 @@
-"""Update flows for :class:`~ui.main_window.MainWindow`.
-
-Split out of ``ui/main_window.py`` verbatim. Two independent things live here,
-both of which download something from GitHub on a worker thread:
-
-* **zapret update** -- refreshes the bundled winws binaries, strategies and
-  lists (``check_updates_async`` ... ``_on_force_update_finished``). It stops a
-  running engine and the service first, because Windows keeps replaced files
-  locked, and restarts them only after a clearly successful update.
-* **application self-update** -- checks for a newer Zapret GUI installer and
-  installs it silently in the background (``_check_app_update_silent`` ...
-  ``_on_app_download_finished``); once the installer relaunches the app,
-  ``_check_pending_update_changelog`` shows a "what's new" popup.
-* **domain list updates** -- refreshes the domain lists the engine filters on
-  (``_toggle_auto_update_lists`` ... ``_on_lists_update_finished``), either
-  automatically a few seconds after launch or on demand from the settings tab.
-  It owns ``_list_update_thread`` / ``_list_update_worker``, and only reloads
-  the editor and restarts a running engine when something actually changed.
-
-The two flows deliberately use separate thread/worker slots so a zapret update
-and an installer download can never clobber each other's state:
-``_update_thread`` / ``_update_worker`` versus ``_app_update_thread`` /
-``_app_update_worker``. Both are initialised in ``MainWindow.__init__`` and
-joined in ``_cancel_and_join_workers`` on shutdown.
-
-Success and failure are told apart by the message prefix the workers return
-("Обновлено до ..." versus "Ошибка" / "Не удалось" / partial-update warnings),
-so those prefixes are part of the contract with ui/workers.py.
-"""
+"""Qt workflows for component, list and application updates."""
 
 from __future__ import annotations
 
@@ -52,8 +24,9 @@ class UpdateFlowMixin:
 
     # ------------------------------------------------------------- updates
     def check_updates_async(self) -> None:
-        if self._update_thread is not None:
+        if self._shutdown_requested or self._update_thread is not None:
             return
+        self._zapret_manual_requested = False
         worker = UpdateCheckWorker(self.zapret_dir)
         self._update_thread = QThread(self)
         self._update_worker = worker
@@ -62,59 +35,60 @@ class UpdateFlowMixin:
         worker.finished.connect(self._on_update_checked)
         self._update_thread.start()
 
-    def _on_update_checked(self, rel) -> None:
+    def _on_update_checked(self, result) -> None:
         self._update_thread.quit()
         self._update_thread.wait()
         self._update_thread = None
-        if rel is None:
-            self._log("[обновление] у вас последняя версия.")
+        self._update_worker = None
+        if self._shutdown_requested:
+            return
+        status, release = result
+        manual = self._zapret_manual_requested
+        self._zapret_manual_requested = False
+        if status == "error":
+            message = "Не удалось получить проверенный ZIP из релизов Flowseal на GitHub."
+            self._log("[Flowseal] " + message)
+            if manual:
+                QMessageBox.warning(self, self._msg_title("Обновление Zapret"), self._msg_text(message))
+            return
+        if status == "uptodate":
+            message = f"Уже установлен актуальный Zapret от Flowseal ({release.tag})."
+            self._log("[Flowseal] " + message)
+            if manual:
+                QMessageBox.information(self, self._msg_title("Обновление Zapret"), self._msg_text(message))
+            return
+        if manual:
+            self._apply_update_async(release)
             return
         ans = QMessageBox.question(
-            self, self._msg_title("Обновление"),
-            self._msg_text(f"Доступна новая версия {rel.tag}. Скачать и обновить стратегии?"),
+            self, self._msg_title("Обновление Zapret"),
+            self._msg_text(f"У Flowseal доступен Zapret {release.tag}. Скачать и обновить компоненты?"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if ans == QMessageBox.StandardButton.Yes:
             # Download + apply on a worker thread (the same path as the manual
             # "Обновить zapret" button). Doing it synchronously here froze the
             # whole UI for the duration of the download.
-            self._apply_update_async(rel)
+            self._apply_update_async(release)
 
     def force_update_zapret(self) -> None:
         """Download the latest zapret release and rebuild the catalog from it."""
-        self._apply_update_async(None)
+        if isinstance(getattr(self, "_update_worker", None), UpdateCheckWorker):
+            self._zapret_manual_requested = True
+            return
+        self._apply_update_async()
 
     def _apply_update_async(self, release=None) -> None:
-        """Run UpdateApplyWorker off the UI thread for *release* (or latest).
-
-        Full zapret update can replace winws.exe and strategy/list files. If
-        winws is running, stop it first so Windows/AV won't keep files locked;
-        after a successful update restart the same strategy automatically.
-        """
-        if self._update_thread is not None:
+        if self._shutdown_requested or self._update_thread is not None:
             return
-        self._update_restart_strategy = None
-        self._update_restart_service = False
-        try:
-            if self.runner.is_running():
-                self._update_restart_strategy = self._current_strategy()
-                self.runner.stop()
-                # ProcessRunner.stop() already waits up to 5s for winws.exe.
-                self._refresh_status()
-        except Exception:
-            self._update_restart_strategy = None
-        try:
-            if self.service.is_running():
-                self._update_restart_service = True
-                svc_msg = self.service.stop()
-                self._log("[служба] остановлена перед обновлением: " + svc_msg.strip())
-        except Exception:
-            self._update_restart_service = False
+        if self._auto_thread or self._list_update_thread or self._bootstrap_thread:
+            QMessageBox.information(self, self._msg_title("Обновление"), self._t("Дождитесь окончания текущей операции."))
+            return
         self.progress.setVisible(True)
         self.progress.setRange(0, 0)  # indeterminate
         self.progress_label.setText(self._t("Обновление zapret..."))
         self._set_busy(True)
-        worker = UpdateApplyWorker(self.zapret_dir, release)
+        worker = UpdateApplyWorker(self.zapret_dir, self.runner, self.service, release)
         self._update_thread = QThread(self)
         self._update_worker = worker
         worker.moveToThread(self._update_thread)
@@ -124,45 +98,41 @@ class UpdateFlowMixin:
         worker.finished.connect(self._on_force_update_finished)
         self._update_thread.start()
 
-    def _on_force_update_finished(self, msg: str) -> None:
-        if self._update_thread is not None:
-            self._update_thread.quit()
-            self._update_thread.wait()
-            self._update_thread = None
+    def _on_force_update_finished(self, result) -> None:
+        worker = self._update_worker
+        self._update_thread.quit()
+        self._update_thread.wait()
+        self._update_thread = None
+        self._update_worker = None
         self.progress.setRange(0, 100)
         self.progress.setVisible(False)
         self._set_busy(False)
-        self._log("[обновление] " + msg)
+        self._log("[Flowseal] " + result.message)
+        if self._shutdown_requested:
+            return
+        old_engine = worker._runner.winws_path.name
         self.reload_strategies()
-        # Restart the previously running strategy only after a clearly
-        # successful update. Error messages intentionally start with "Ошибка" /
-        # "Не удалось" / warnings and will not restart stale binaries.
-        restart = getattr(self, "_update_restart_strategy", None)
-        if restart is not None and msg.startswith("Обновлено до"):
+        restart_error = ""
+        if result.status in ("updated", "failed", "unchanged"):
             try:
-                fresh = self.manager.get(restart.key) or restart
-                self.runner.start(fresh)
-                self._refresh_status()
-                self._log("[обновление] zapret перезапущен после обновления")
-            except Exception as exc:  # noqa: BLE001
-                self._log("[обновление] не удалось перезапустить zapret: " + str(exc))
-        if getattr(self, "_update_restart_service", False) and msg.startswith("Обновлено до"):
-            try:
-                svc_msg = self.service.start()
-                self._log("[служба] запущена после обновления: " + svc_msg.strip())
-            except Exception as exc:  # noqa: BLE001
-                self._log("[служба] не удалось запустить после обновления: " + str(exc))
-        self._update_restart_strategy = None
-        self._update_restart_service = False
-        if (
-            msg.startswith("Обновление выполнено частично")
-            or msg.startswith("Обновление подготовлено")
-            or msg.startswith("Ошибка")
-            or msg.startswith("Не удалось")
-        ):
-            QMessageBox.warning(self, self._msg_title("Обновление"), self._msg_text(msg))
-        else:
-            QMessageBox.information(self, self._msg_title("Обновление"), self._msg_text(msg))
+                if worker.restart_strategy is not None and not self.runner.is_running():
+                    previous = worker.restart_strategy
+                    strategy = self.manager.get(previous.key) if result.status == "updated" else previous
+                    if strategy is None:
+                        raise RuntimeError(self._t("Прежняя стратегия отсутствует в новом каталоге."))
+                    self.runner.start(strategy)
+                if worker.restart_service and not self.service.is_running():
+                    if old_engine != self.manager.winws_path().name:
+                        raise RuntimeError("После смены ядра службу Zapret нужно заново настроить под winws2.exe.")
+                    self._log("[служба] " + self.service.start().strip())
+                    if not self.service.is_running():
+                        raise RuntimeError(self._t("Служба не запустилась."))
+            except Exception as exc:
+                restart_error = "\n\n" + self._t("Не удалось восстановить работу Zapret: ") + str(exc)
+                self._log(restart_error.strip())
+        self._refresh_status()
+        show = QMessageBox.information if result.status in ("updated", "unchanged") and not restart_error else QMessageBox.warning
+        show(self, self._msg_title("Обновление Zapret"), self._msg_text(result.message) + restart_error)
 
     # --------------------------------------------------- app self-update
     def _check_app_update_silent(self) -> None:
@@ -170,12 +140,12 @@ class UpdateFlowMixin:
         self.check_app_update_async(silent=True)
 
     def check_app_update_async(self, silent: bool = False) -> None:
-        """Check GitHub for a newer Zapret GUI installer (non-blocking).
-
-        If *silent* is True, nothing is shown when already up to date
-        (used for the auto-check on launch).
-        """
+        """Check the Cat Zapret repository for a newer installer."""
+        if self._shutdown_requested:
+            return
         if getattr(self, "_app_update_thread", None) is not None:
+            if not silent and isinstance(self._app_update_worker, AppSelfUpdateWorker):
+                self._app_update_silent = False
             return
         worker = AppSelfUpdateWorker()
         thread = QThread(self)
@@ -188,11 +158,14 @@ class UpdateFlowMixin:
         thread.start()
 
     def _on_app_update_checked(self, result) -> None:
+        if self._shutdown_requested:
+            return
         if self._app_update_thread is not None:
             self._app_update_thread.quit()
             self._app_update_thread.wait()
             self._app_update_thread = None
 
+        self._app_update_worker = None
         silent = getattr(self, "_app_update_silent", False)
 
         # The worker sends (status, release). Older call sites may still pass a
@@ -211,9 +184,7 @@ class UpdateFlowMixin:
                     self,
                     self._msg_title("Обновление приложения"),
                     self._msg_text(
-                        "Не удалось проверить обновления.\n\n"
-                        "Возможно, нет интернета или GitHub временно недоступен. "
-                        "Попробуйте ещё раз позже."
+                        "Не удалось получить проверенный установщик из релизов Tchk-zz/cat-zapret на GitHub."
                     ),
                 )
             return
@@ -278,6 +249,8 @@ class UpdateFlowMixin:
         )
 
     def _on_app_download_finished(self, msg: str) -> None:
+        if self._shutdown_requested:
+            return
         if self._app_update_thread is not None:
             self._app_update_thread.quit()
             self._app_update_thread.wait()
@@ -348,7 +321,7 @@ class UpdateFlowMixin:
         self._start_list_update(manual=True)
 
     def _start_list_update(self, manual: bool = False) -> None:
-        if self._list_update_thread is not None:
+        if self._shutdown_requested or self._list_update_thread or self._update_thread or self._auto_thread:
             return
         if not self._require_installed():
             return
@@ -368,6 +341,8 @@ class UpdateFlowMixin:
         thread.start()
 
     def _on_lists_update_finished(self, res, manual: bool) -> None:
+        if self._shutdown_requested:
+            return
         if self._list_update_thread is not None:
             self._list_update_thread.quit()
             self._list_update_thread.wait()

@@ -3,6 +3,7 @@
 # Build with:  pyinstaller zapret-gui.spec
 
 import os
+import ssl
 
 
 def _collect_zapret(src_root, dest_root='zapret'):
@@ -23,6 +24,12 @@ def _collect_zapret(src_root, dest_root='zapret'):
 # the finished app is fully self-contained.
 zapret_datas = _collect_zapret(os.path.join(SPECPATH, 'vendor', 'zapret'))
 
+# Some Python distributions ship a distrust list beside ssl.py. Preserve that
+# runtime's TLS policy in the one-file build, where ssl.__file__ is at bundle root.
+_tls_distrust_list = os.path.join(os.path.dirname(ssl.__file__), 'codex-rejected-cas.pem')
+if os.path.isfile(_tls_distrust_list):
+    zapret_datas.append((_tls_distrust_list, '.'))
+
 # Prebuilt strategy catalog (generated from Flowseal's .bat at build time).
 # Shipping it means the strategy list is available immediately, and the app
 # never has to parse foreign .bat on a normal launch.
@@ -36,7 +43,7 @@ if os.path.isfile(_version_file):
     zapret_datas.append((_version_file, '.'))
 
 # Embedded tg-ws-proxy engine VERSION. This is intentionally separate from the
-# ZapretGUI app version because the proxy engine can update independently.
+# ZapretGUI app version so diagnostics can identify the bundled engine.
 _tg_engine_version = os.path.join(SPECPATH, 'app', 'tg_proxy_engine', 'VERSION')
 if os.path.isfile(_tg_engine_version):
     zapret_datas.append((_tg_engine_version, os.path.join('app', 'tg_proxy_engine')))
@@ -67,16 +74,6 @@ if os.path.isdir(_ui_fonts):
         _full = os.path.join(_ui_fonts, _f)
         if os.path.isfile(_full):
             zapret_datas.append((_full, os.path.join('ui', 'assets', 'fonts')))
-
-# Theme background images (under ui/assets/themes/). Used by the 7 image themes
-# (Mist, Azure, Snow, Lavender, Fog, Sand, Midnight). Each .jpg is shipped
-# verbatim and loaded by GradientBackground.set_theme_image() at runtime.
-_theme_imgs = os.path.join(SPECPATH, 'ui', 'assets', 'themes')
-if os.path.isdir(_theme_imgs):
-    for _f in os.listdir(_theme_imgs):
-        _full = os.path.join(_theme_imgs, _f)
-        if os.path.isfile(_full):
-            zapret_datas.append((_full, os.path.join('ui', 'assets', 'themes')))
 
 # Section icons (under ui/assets/icons/). Single-colour SVG line drawings used
 # by the top navigation; ui/icons.py renders and tints them at runtime. They

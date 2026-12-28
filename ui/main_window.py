@@ -42,6 +42,7 @@ from .theme import (
 from .auto_select_flow import AutoSelectFlowMixin
 from .editor_flow import EditorFlowMixin
 from .theme_apply import ThemeApplyMixin
+from .themes_catalog import get_theme
 from .tray import Tray
 from .update_flow import UpdateFlowMixin
 from .window_bootstrap import BootstrapMixin
@@ -136,10 +137,10 @@ class MainWindow(
         self._update_thread: Optional[QThread] = None
         self._check_thread: Optional[QThread] = None
         self._bootstrap_thread: Optional[QThread] = None
-        self._tg_update_thread: Optional[QThread] = None
         self._list_update_thread: Optional[QThread] = None
         self._tg_popup: Optional[StyledPopup] = None
         self._force_quit = False
+        self._shutdown_requested = False
         self._user_stop = False
         self._auto_popup = None
         self._auto_popup_closing = False
@@ -150,17 +151,8 @@ class MainWindow(
         self._bootstrap_popup = None
         self._suppress_next_engine_exit_popup = False
         self.lang = getattr(config, "language", "ru") if getattr(config, "language", "ru") in ("ru", "en") else "ru"
-        # Validate the saved theme against the full catalog (3 presets + 7
-        # image themes). Previously this only accepted "purple"/"light"/"dark"
-        # and silently reset any image theme (mist/azure/snow/...) to purple
-        # on the next launch — a real user-visible regression.
-        try:
-            from .themes_catalog import theme_ids as _valid_theme_ids
-            _valid = set(_valid_theme_ids())
-        except Exception:
-            _valid = {"purple", "dark", "light"}
-        _saved_theme = getattr(config, "theme", "purple")
-        self.current_theme = _saved_theme if _saved_theme in _valid else "purple"
+        self.current_theme = get_theme(config.theme).id
+        config.theme = self.current_theme
 
         self.setWindowTitle("Zapret GUI")
         _icon = app_icon()
@@ -246,10 +238,6 @@ class MainWindow(
 
         if config.check_updates_on_launch:
             QTimer.singleShot(3000, self.check_updates_async)
-            # Also check the embedded tg-ws-proxy engine for upstream updates.
-            # Runs slightly after the zapret check so they don't collide on
-            # the GitHub API rate limit.
-            QTimer.singleShot(5000, self._tg_check_updates_async)
             # Check our own GitHub for a new Zapret GUI installer (silent
             # on launch -- only shows a dialog if a newer version exists).
             QTimer.singleShot(7000, self._check_app_update_silent)
@@ -328,6 +316,8 @@ class MainWindow(
                 self._t("Стратегия"), games_nav, self._t("Telegram"),
             ])
         self._translate_widget_tree()
+        if self.current_theme == "dark":
+            self._settings_dark_page.update_columns()
         # Explicitly refresh text that can be long/wrapped or rebuilt dynamically.
         if hasattr(self, "games_title"):
             self.games_title.setText("Games & Services" if self.lang == "en" else "Игры и сервисы")
@@ -377,7 +367,7 @@ class MainWindow(
         if hasattr(self, "btn_tg_rotate"):
             self.btn_tg_rotate.setText(self._t("Сгенерировать новый secret"))
         if hasattr(self, "btn_tg_update"):
-            self.btn_tg_update.setText(self._t("Проверить обновления tg-ws-proxy"))
+            self.btn_tg_update.setText(self._t("Обновить прокси"))
         try:
             tab_titles = ["Главная", "Настройки", "Стратегия", "Игры и сервисы", "Telegram"]
             for i, txt in enumerate(tab_titles):
@@ -398,26 +388,15 @@ class MainWindow(
             self._tg_refresh_status()
 
     def _update_bg_mode(self, index: int) -> None:
-        """Tell the background widget which mode to use for the current tab.
-
-        Image themes use the same background on every tab, so home/settings
-        mode is irrelevant — set_theme_image() already takes priority in the
-        painter. We still set dark/light mode flags so a switch back to a
-        preset theme renders correctly.
-        """
-        from .themes_catalog import is_image_theme
+        """Select the preset background for the current tab."""
         cur = getattr(self, "current_theme", "purple")
         is_dark = cur == "dark"
         is_light = cur == "light"
-        is_image = is_image_theme(cur)
         self._bg.set_dark_mode(is_dark)
         self._bg.set_light_mode(is_light)
         if index == 0 and hasattr(self, "home_tg_srv"):
             self._refresh_home_cards()
-        # Home/settings modes are only relevant for the procedural purple
-        # theme. Image themes ignore them (set_theme_image takes priority),
-        # and dark/light themes ignore them too.
-        if is_image or is_dark or is_light:
+        if is_dark or is_light:
             self._bg.set_home_mode(False)
             self._bg.set_settings_mode(False)
         else:
@@ -504,29 +483,55 @@ class MainWindow(
             getattr(self, "btn_run_list", None),
             getattr(self, "btn_reload", None),
             getattr(self, "btn_update_lists", None),
+            getattr(self, "btn_force_update", None),
             getattr(self, "btn_hosts_dialog", None),
         ):
             if b is not None:
                 b.setEnabled(not busy)
+        if self.tabs.widget(3) is not None:
+            self.tabs.widget(3).setEnabled(not busy)
 
     def reload_strategies(self, rebuild: bool = False) -> None:
         # The "Refresh list" button rebuilds our JSON catalog from the Flowseal
         # .bat files; normal reloads just read the existing catalog.
         self.manager.reload(force_rebuild=rebuild)
+        self._refresh_engine_compatibility()
         self.strategy_combo.blockSignals(True)
         self.strategy_combo.clear()
         self.strategy_list.clear()
         for s in self.manager.strategies:
             label = ("\u2605 " if s.custom else "") + s.name
+            if s.engine != self.manager.winws_path().name:
+                label += " (" + s.engine + ")"
             self.strategy_combo.addItem(label, s.key)
             self.strategy_list.addItem(label)
-        if self.config.last_working_strategy:
-            idx = self.strategy_combo.findData(self.config.last_working_strategy)
+        selected = self.config.selected_strategy or self.config.last_working_strategy
+        if selected:
+            idx = self.strategy_combo.findData(selected)
             if idx >= 0:
                 self.strategy_combo.setCurrentIndex(idx)
         self.strategy_combo.blockSignals(False)
         self._update_cmd_preview()
         self._reload_domain_files()
+        self._refresh_settings_versions()
+
+    def _refresh_engine_compatibility(self) -> None:
+        from app.engine import LUA_ENGINE
+
+        engine = self.manager.winws_path()
+        if self.runner.winws_path != engine and not self.runner.is_running():
+            self.runner = self._make_runner()
+        legacy = engine.name != LUA_ENGINE
+        if hasattr(self, "roblox_combine_checkbox"):
+            self.roblox_combine_checkbox.setEnabled(legacy)
+            if not legacy:
+                self.roblox_combine_checkbox.setToolTip(
+                    "Отдельный профиль Roblox для Zapret 1.x несовместим с winws2."
+                )
+            else:
+                self.roblox_combine_checkbox.setToolTip("Объединить стратегию с профилем Roblox.")
+        if hasattr(self, "custom_strategy_box"):
+            self.custom_strategy_box.setTitle(self._t("Своя стратегия") + f" ({engine.name})")
 
     def _current_strategy(self) -> Optional[Strategy]:
         key = self.strategy_combo.currentData()
@@ -538,7 +543,7 @@ class MainWindow(
             self.cmd_preview.setPlainText("")
         else:
             args = self._engine_args_filter(list(s.args))
-            self.cmd_preview.setPlainText("winws.exe " + " ".join(args))
+            self.cmd_preview.setPlainText(s.engine + " " + " ".join(args))
 
     def _on_strategy_selected(self, row: int) -> None:
         if 0 <= row < len(self.manager.strategies):
@@ -561,78 +566,50 @@ class MainWindow(
         self.activateWindow()
 
     def quit_app(self) -> None:
-        self._force_quit = True
+        if self._shutdown_requested:
+            return
+        self._shutdown_requested = True
         self._user_stop = True
+        self._set_busy(True)
+        self.progress_label.setText(self._t("Завершение фоновых операций…"))
         if hasattr(self, "waiting_runner_game"):
             self.waiting_runner_game.shutdown()
-        # Cancel any in-flight worker so it stops calling runner.start() and
-        # doesn't re-launch winws after we've stopped it below.
-        self._cancel_and_join_workers()
+        for name in ("_auto_worker", "_update_worker", "_app_update_worker"):
+            cancel = getattr(getattr(self, name, None), "cancel", None)
+            if cancel is not None:
+                cancel()
+        self.tg_runner.stop()
+        self._finish_shutdown()
+
+    def _finish_shutdown(self) -> None:
+        # QThread.quit cannot interrupt a worker slot. Keep both the window
+        # and worker objects alive until the active slots actually return.
+        pending = False
+        for name in (
+            "_auto_thread", "_update_thread", "_check_thread", "_bootstrap_thread",
+            "_list_update_thread", "_app_update_thread",
+        ):
+            thread = getattr(self, name, None)
+            if thread is not None and thread.isRunning():
+                thread.quit()
+                pending = True
+        if pending or not self.tg_runner.wait_for_stop(timeout=0):
+            QTimer.singleShot(100, self._finish_shutdown)
+            return
         self.runner.stop()
-        # Also stop the Telegram proxy engine. ``stop()`` is non-blocking;
-        # ``wait_for_stop`` then joins the engine thread for up to 6s so the
-        # asyncio loop has time to close cleanly (otherwise asyncio prints
-        # "Task was destroyed but it is pending!" on process exit).
-        try:
-            self.tg_runner.stop()
-            self.tg_runner.wait_for_stop(timeout=6.0)
-        except Exception:
-            pass
+        self._force_quit = True
         self.tray.hide()
         QApplication.instance().quit()
-
-    def _cancel_and_join_workers(self) -> None:
-        """Stop every background worker cleanly so it can't re-launch winws
-        after quit. Each worker is told to cancel (where supported), then we
-        quit/wait its QThread so the worker object is safely destroyed."""
-        # Auto-select worker: needs an explicit cancel().
-        if self._auto_worker is not None:
-            try:
-                self._auto_worker.cancel()
-            except Exception:
-                pass
-        # Self-update download worker: a ~55 MB download would otherwise keep
-        # the thread alive past quit and blow the wait() timeout below.
-        # The plain update *check* worker has no cancel(), hence the try.
-        app_update_worker = getattr(self, "_app_update_worker", None)
-        if app_update_worker is not None:
-            try:
-                app_update_worker.cancel()
-            except Exception:
-                pass
-        # Update worker: best-effort; it only calls the network so a quick
-        # quit/wait is enough. Includes the TG proxy update thread.
-        for attr in (
-            "_auto_thread",
-            "_update_thread",
-            "_check_thread",
-            "_bootstrap_thread",
-            "_list_update_thread",
-            "_tg_update_thread",
-            "_app_update_thread",
-        ):
-            thread = getattr(self, attr, None)
-            if thread is None:
-                continue
-            try:
-                thread.quit()
-                thread.wait(2000)
-            except Exception:
-                pass
-            setattr(self, attr, None)
-        # Drop worker refs so they don't outlive their threads.
-        self._auto_worker = None
-        self._update_worker = None
-        self._check_worker = None
-        self._bootstrap_worker = None
-        self._list_update_worker = None
-        self._app_update_worker = None
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._force_quit:
             self._user_stop = True
             self.runner.stop()
             event.accept()
+            return
+
+        if self._shutdown_requested:
+            event.ignore()
             return
 
         if self.runner.is_running():
@@ -654,14 +631,14 @@ class MainWindow(
                 # the app. QuitOnLastWindowClosed is False, so without an
                 # explicit quit() the process would keep living in the tray.
                 self.quit_app()
-                event.accept()
+                event.ignore()
             return
 
         if not self.config.minimize_to_tray:
             # "Minimize to tray on close" is off: closing the window must end
             # the program, not leave a hidden process behind.
             self.quit_app()
-            event.accept()
+            event.ignore()
         else:
             event.ignore()
             self.hide()

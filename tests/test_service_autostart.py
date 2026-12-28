@@ -305,7 +305,7 @@ class ServiceInstallTests(unittest.TestCase):
             events.index("sc start " + SERVICE_NAME),
         )
 
-    def test_a_broken_pre_start_hook_does_not_abort_the_install(self):
+    def test_a_broken_pre_start_hook_aborts_the_install(self):
         self._with_winws()
         svc = _FakeService(self.dir)
 
@@ -313,15 +313,15 @@ class ServiceInstallTests(unittest.TestCase):
             raise RuntimeError("could not stop the engine")
 
         svc.install(_Strategy("basic", ["--wf-tcp=80"]), on_pre_start=boom)
-        self.assertIn("sc start " + SERVICE_NAME, svc.commands())
+        self.assertNotIn("sc start " + SERVICE_NAME, svc.commands())
 
-    def test_flowseal_script_is_preferred_when_present(self):
-        (self.dir / "service.bat").write_text("@echo off", encoding="utf-8")
-        svc = _FakeService(self.dir, {"service.bat": _done(0, "installed")})
-        out = svc.install(_Strategy("basic", ["--wf-tcp=80"]))
-        self.assertEqual(out, "installed")
-        self.assertTrue(svc.calls[0][:2] == ["cmd", "/c"])
-        self.assertEqual(svc.calls[0][-1], "install")
+    def test_flowseal_script_is_ignored_when_present(self):
+        self._with_winws()
+        (self.dir / "service.bat").touch()
+        svc = _FakeService(self.dir)
+        svc.install(_Strategy("basic", ["--wf-tcp=80"]))
+        self.assertTrue(any(call[:2] == ["sc", "create"] for call in svc.calls))
+        self.assertFalse(any(call[0] == "cmd" for call in svc.calls))
 
 
 class ServiceStartStopRemoveTests(unittest.TestCase):
@@ -334,7 +334,8 @@ class ServiceStartStopRemoveTests(unittest.TestCase):
         self.win.start()
         self.addCleanup(self.win.stop)
 
-    def test_start_and_stop_use_sc(self):
+    def test_start_and_stop_use_sc_even_if_interactive_batch_exists(self):
+        (self.dir / "service.bat").touch()
         svc = _FakeService(self.dir)
         svc.start()
         svc.stop()

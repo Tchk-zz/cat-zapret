@@ -49,27 +49,6 @@ class GradientBackground(QWidget):
         self._dark_scaled = None
         self._dark_scaled_size = None
         # Image-theme state.
-        self._theme_image_path: str = ""  # absolute path to the theme bg
-        self._theme_pixmap = None
-        self._theme_loaded = False
-        self._theme_scaled = None
-        self._theme_scaled_size = None
-
-    def set_theme_image(self, path: str) -> None:
-        """Switch to image-theme mode using the given background file path.
-
-        Pass an empty string to disable image-theme mode and fall back to
-        the procedural/flat rendering.
-        """
-        path = path or ""
-        if path != self._theme_image_path:
-            self._theme_image_path = path
-            # Invalidate cache so the new image is loaded on next paint.
-            self._theme_pixmap = None
-            self._theme_loaded = False
-            self._theme_scaled = None
-            self._theme_scaled_size = None
-            self.update()
 
     def set_dark_mode(self, enabled: bool) -> None:
         """Use a flat Windows 11-like dark background without images/gradients."""
@@ -95,7 +74,7 @@ class GradientBackground(QWidget):
         Ignored when an image theme is active — image themes use the same
         background on every tab."""
         enabled = bool(enabled)
-        if self._dark_mode or self._light_mode or self._theme_image_path:
+        if self._dark_mode or self._light_mode:
             enabled = False
         if enabled != self._home_mode or (enabled and self._settings_mode):
             self._home_mode = enabled
@@ -109,7 +88,7 @@ class GradientBackground(QWidget):
         Ignored when an image theme is active — image themes use the same
         background on every tab."""
         enabled = bool(enabled)
-        if self._dark_mode or self._light_mode or self._theme_image_path:
+        if self._dark_mode or self._light_mode:
             enabled = False
         if enabled != self._settings_mode or (enabled and self._home_mode):
             self._settings_mode = enabled
@@ -145,15 +124,6 @@ class GradientBackground(QWidget):
                 self._dark_pixmap = pm if not pm.isNull() else None
         return self._dark_pixmap
 
-    def _theme_image(self):
-        """Lazily load the theme background pixmap."""
-        if not self._theme_loaded:
-            self._theme_loaded = True
-            if self._theme_image_path:
-                pm = QPixmap(self._theme_image_path)
-                self._theme_pixmap = pm if not pm.isNull() else None
-        return self._theme_pixmap
-
     def paintEvent(self, event):  # noqa: N802 (Qt naming)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -164,24 +134,6 @@ class GradientBackground(QWidget):
         if w <= 0 or h <= 0:
             painter.end()
             return
-
-        # === Priority 1: image theme — same background on every tab. ===
-        if self._theme_image_path:
-            pm = self._theme_image()
-            if pm is not None:
-                key = (w, h)
-                if self._theme_scaled is None or self._theme_scaled_size != key:
-                    self._theme_scaled = pm.scaled(
-                        w, h,
-                        Qt.AspectRatioMode.IgnoreAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
-                    self._theme_scaled_size = key
-                painter.drawPixmap(0, 0, self._theme_scaled)
-                painter.end()
-                return
-            # If the image failed to load, fall through to the procedural
-            # gradient as a graceful fallback.
 
         if self._dark_mode:
             pm = self._dark_image()

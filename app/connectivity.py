@@ -15,6 +15,7 @@ Discord is weighted highest and voice is part of the score.
 """
 from __future__ import annotations
 
+import json
 import os
 import socket
 import struct
@@ -52,12 +53,11 @@ except ImportError:  # pragma: no cover - urllib3 is bundled with requests
 # Discord first: it is the priority service.
 DISCORD_TARGETS: List[str] = [
     "https://discord.com/api/v9/gateway",
-    "https://gateway.discord.gg/",
-    "https://cdn.discordapp.com/",
+    "https://cdn.discordapp.com/embed/avatars/0.png",
 ]
 YOUTUBE_TARGETS: List[str] = [
     "https://www.youtube.com/",
-    "https://i.ytimg.com/",
+    "https://i.ytimg.com/vi/aqz-KE-bpKQ/maxresdefault.jpg",
     "https://rr1---sn-4g5e6nzz.googlevideo.com/generate_204",
 ]
 
@@ -190,36 +190,41 @@ class DeepResult:
 
 
 # --- low level probes -----------------------------------------------------
-# Статусы, которыми отвечает заглушка провайдера/Фильтра, а не сам сайт:
-# 451 — «недоступно по юридическим причинам», 495-497 — TLS-ошибки nginx
-# на подменённом сертификате. Раньше такая заглушка считалась успехом.
-_BLOCKED_STATUSES = frozenset({451, 495, 496, 497})
 # Пауза между повторами в _freeze_test после мгновенно упавшего запроса.
 _RETRY_PAUSE = 0.2
 
 
 def _probe(url: str, timeout: float) -> Tuple[bool, float]:
-    """Return (reachable, elapsed_ms) for a single URL."""
+    """Check a direct response against the expected endpoint data."""
     if requests is None:
         return (False, 0.0)
     start = time.monotonic()
     try:
-        resp = requests.get(
-            url,
-            headers=_HEADERS,
-            timeout=timeout,
-            stream=True,
-            allow_redirects=True,
-        )
-        elapsed = (time.monotonic() - start) * 1000.0
-        ok = (
-            resp.status_code < 500
-            and resp.status_code not in _BLOCKED_STATUSES
-        )
-        resp.close()
-        return (ok, elapsed)
-    except Exception:
-        return (False, 0.0)
+        with requests.get(
+            url, headers=_HEADERS, timeout=timeout, stream=True, allow_redirects=False
+        ) as response:
+            if url.endswith("/generate_204"):
+                return (response.status_code == 204, (time.monotonic() - start) * 1000)
+            if response.status_code != 200:
+                return (False, 0.0)
+            elapsed = (time.monotonic() - start) * 1000
+            body = b""
+            for chunk in response.iter_content(chunk_size=4096):
+                body += chunk
+                if url.endswith(".png"):
+                    return (body.startswith(b"\x89PNG\r\n\x1a\n"), elapsed)
+                if url.endswith(".jpg"):
+                    return (body.startswith(b"\xff\xd8\xff"), elapsed)
+                if url == "https://www.youtube.com/" and b"ytInitialData" in body:
+                    return (True, elapsed)
+                if len(body) >= 65536 or time.monotonic() - start > timeout:
+                    return (False, 0.0)
+            if "/api/" in url and url.endswith("/gateway"):
+                payload = json.loads(body)
+                return (payload.get("url") == "wss://gateway.discord.gg", elapsed)
+    except (ValueError, AttributeError, OSError, requests.RequestException):
+        pass
+    return (False, 0.0)
 
 
 def _probe_set(
@@ -341,8 +346,10 @@ def _stun_udp_ok(timeout: float = 3.0, cancel: CancelEvent = None) -> bool:
             sock.settimeout(timeout)
             sock.sendto(packet, (host, port))
             data, _ = sock.recvfrom(2048)
-            if len(data) >= 2 and struct.unpack(">H", data[:2])[0] == 0x0101:
-                return True
+            if len(data) >= 20:
+                kind, length, cookie = struct.unpack(">HHI", data[:8])
+                if kind == 0x0101 and cookie == 0x2112A442 and data[8:20] == txid and len(data) == 20 + length:
+                    return True
         except Exception:
             continue
         finally:
@@ -357,7 +364,7 @@ def _stun_udp_ok(timeout: float = 3.0, cancel: CancelEvent = None) -> bool:
 def _voice_signaling_ok(timeout: float, cancel: CancelEvent = None) -> bool:
     """Discord voice signaling travels over the gateway -- check it answers."""
     ok, _ = _probe_set(
-        ["https://gateway.discord.gg/", "https://discord.com/api/v9/gateway"],
+        ["https://discord.com/api/v9/gateway"],
         timeout,
         cancel,
     )

@@ -88,9 +88,12 @@ class ProcessRunner:
         The whole stop+launch sequence is locked so the auto-selector worker
         can't interleave start() with a GUI-thread stop()/quit()."""
         with self._lock:
+            engine = getattr(strategy, "engine", self.winws_path.name)
+            if engine != self.winws_path.name:
+                raise ValueError(f"Стратегия предназначена для {engine}, установлен {self.winws_path.name}.")
             self._stop_locked()
             if not self.winws_path.exists():
-                raise FileNotFoundError("winws.exe \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d: " + str(self.winws_path))
+                raise FileNotFoundError(self.winws_path.name + " \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d: " + str(self.winws_path))
 
             self._tail.clear()
             self._stopping = False
@@ -157,7 +160,7 @@ class ProcessRunner:
             # Only report an *unexpected* exit: not an app-initiated stop and
             # still the current process (a new start() would have replaced it).
             if (not self._stopping) and (self._proc is proc):
-                self.log("[\u0417\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u0438\u0435] winws.exe \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u043b\u0441\u044f \u0441\u0430\u043c (\u043a\u043e\u0434 " + str(code) + ")")
+                self.log("[\u0417\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u0438\u0435] " + self.winws_path.name + " \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u043b\u0441\u044f \u0441\u0430\u043c (\u043a\u043e\u0434 " + str(code) + ")")
                 cb = self._on_exit
                 if cb is not None:
                     try:
@@ -223,7 +226,7 @@ class ProcessRunner:
             return
         try:
             subprocess.run(
-                ["taskkill", "/F", "/IM", "winws.exe", "/T"],
+                ["taskkill", "/F", "/IM", self.winws_path.name, "/T"],
                 capture_output=True,
                 creationflags=_NO_WINDOW,
             )

@@ -1,9 +1,4 @@
-"""SettingsTabMixin — part of MainWindow, kept in its own file.
-
-These methods were moved out of ui/main_window.py unchanged. They are
-mixed into MainWindow, so ``self`` still refers to the window and every
-attribute they use lives there as before.
-"""
+"""Build the Settings tab and place its controls for the selected theme."""
 from __future__ import annotations
 
 
@@ -14,16 +9,15 @@ from PyQt6.QtGui import (
     QColor, QPixmap,
 )
 from PyQt6.QtWidgets import (
-    QCheckBox, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QVBoxLayout, QWidget,
+    QCheckBox, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from app import autostart
+from app import autostart, tg_proxy, updater
+from app.self_updater import local_version as app_version
 from .effects import apply_effect
 from .paths import asset_path
-from .widgets_custom import (  # noqa: E402
-    _SettingsRow,
-)
+from .widgets_settings import _DarkSettingsPage, _SettingsPanel, _SettingsRow
 
 
 class SettingsTabMixin:
@@ -38,7 +32,6 @@ class SettingsTabMixin:
         # without triggering a scrollbar.
         lay.setContentsMargins(42, 24, 42, 16)
         lay.setSpacing(0)
-        self.settings_root_layout = lay
 
         card = QFrame()
         self.settings_card = card
@@ -52,7 +45,6 @@ class SettingsTabMixin:
         # Reduced card margins (was 54/28/54/30) to save vertical space.
         card_lay.setContentsMargins(48, 18, 48, 18)
         card_lay.setSpacing(8)
-        self.settings_card_layout = card_lay
         self.settings_rows = []
 
         # Keep the path field available for the existing browse logic, but the
@@ -70,6 +62,7 @@ class SettingsTabMixin:
         self.btn_lang.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_lang.clicked.connect(self._toggle_language)
         lang_row.addWidget(self.btn_lang)
+        self._settings_legacy_language = lang_row
         card_lay.addLayout(lang_row)
 
         settings_rows_layout = QVBoxLayout()
@@ -135,7 +128,7 @@ class SettingsTabMixin:
         self.cb_tray.toggled.connect(self._toggle_tray)
         add_setting_row(self.cb_tray)
 
-        self.cb_updates = QCheckBox("\u041f\u0440\u043e\u0432\u0435\u0440\u044f\u0442\u044c \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f \u0441\u0442\u0440\u0430\u0442\u0435\u0433\u0438\u0439 \u043f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435")
+        self.cb_updates = QCheckBox("\u041f\u0440\u043e\u0432\u0435\u0440\u044f\u0442\u044c \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f \u043f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435")
         self.cb_updates.setObjectName("settingsCheck")
         self.cb_updates.setChecked(self.config.check_updates_on_launch)
         self.cb_updates.toggled.connect(self._toggle_updates)
@@ -151,22 +144,13 @@ class SettingsTabMixin:
         self.cb_auto_lists.toggled.connect(self._toggle_auto_update_lists)
         add_setting_row(self.cb_auto_lists)
 
-        self.settings_theme_gap = QWidget()
-        self.settings_theme_gap.setFixedHeight(30)
-        card_lay.addWidget(self.settings_theme_gap)
-
         theme_title = QLabel("\u0422\u0415\u041c\u042b:")
         theme_title.setObjectName("settingsThemeTitle")
         theme_title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        self.settings_theme_title = theme_title
         card_lay.addWidget(theme_title)
 
-        self.settings_theme_selector_gap = QWidget()
-        self.settings_theme_selector_gap.setFixedHeight(20)
-        card_lay.addWidget(self.settings_theme_selector_gap)
-
         # Theme selector: a single button that opens a dropdown menu listing
-        # all available themes (3 presets + 7 image themes). Replaces the old
+        # the three built-in themes. Replaces the old
         # 3-checkbox row.
         theme_row = QHBoxLayout()
         theme_row.setContentsMargins(0, 0, 0, 0)
@@ -177,16 +161,15 @@ class SettingsTabMixin:
         self.btn_theme_select.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_theme_select.setToolTip(
             "Нажмите, чтобы выбрать тему оформления.\n"
-            "Доступно 10 тем: 3 классические + 7 с фоновыми изображениями."
+            "Фиолетовая, светлая и тёмная темы."
         )
         self.btn_theme_select.clicked.connect(self._show_theme_menu)
         theme_row.addWidget(self.btn_theme_select)
         theme_row.addStretch(1)
+        self._settings_legacy_theme = theme_row
         card_lay.addLayout(theme_row)
 
-        self.settings_updates_gap = QWidget()
-        self.settings_updates_gap.setFixedHeight(30)
-        card_lay.addWidget(self.settings_updates_gap)
+        card_lay.addSpacing(8)
         settings_updates_layout = QVBoxLayout()
         settings_updates_layout.setContentsMargins(0, 0, 0, 0)
         settings_updates_layout.setSpacing(8)
@@ -194,26 +177,20 @@ class SettingsTabMixin:
         card_lay.addLayout(settings_updates_layout)
 
         # --- version label ---
-        from app.self_updater import local_version as _lv
-        _ver = _lv() or "?"
+        _ver = app_version() or "?"
         self.lbl_app_version = QLabel(f"Zapret GUI v{_ver}")
         self.lbl_app_version.setObjectName("settingsVersionLabel")
         self.lbl_app_version.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         settings_updates_layout.addWidget(self.lbl_app_version)
 
-        btn_update = QPushButton("\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435")
+        btn_update = self.btn_update_app = QPushButton("\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435")
         btn_update.setObjectName("settingsPrimaryBtn")
-        btn_update.setToolTip(
-            "\u041f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c GitHub \u043d\u0430 \u043d\u0430\u043b\u0438\u0447\u0438\u0435 \u043d\u043e\u0432\u043e\u0439 \u0432\u0435\u0440\u0441\u0438\u0438 Zapret GUI "
-            "\u0438 \u0441\u043a\u0430\u0447\u0430\u0442\u044c \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u0449\u0438\u043a."
-        )
+        btn_update.setToolTip("GitHub Releases · Tchk-zz/cat-zapret")
         btn_update.clicked.connect(self.check_app_update_async)
         settings_updates_layout.addWidget(btn_update)
-        btn_force_update = QPushButton("\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c zapret")
+        btn_force_update = self.btn_force_update = QPushButton("\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c zapret")
         btn_force_update.setObjectName("settingsPrimaryBtn")
-        btn_force_update.setToolTip(
-            "\u0421\u043a\u0430\u0447\u0430\u0442\u044c \u043f\u043e\u0441\u043b\u0435\u0434\u043d\u044e\u044e \u0432\u0435\u0440\u0441\u0438\u044e \u0441 GitHub, \u043f\u0435\u0440\u0435\u043f\u0438\u0441\u0430\u0442\u044c \u0441\u0442\u0440\u0430\u0442\u0435\u0433\u0438\u0438 \u0438\u0437 \u043d\u043e\u0432\u044b\u0445 \u0431\u0430\u0442\u043d\u0438\u043a\u043e\u0432 \u0438 \u0443\u0434\u0430\u043b\u0438\u0442\u044c \u0438\u0445."
-        )
+        btn_force_update.setToolTip("GitHub Releases · Flowseal/zapret-discord-youtube")
         btn_force_update.clicked.connect(self.force_update_zapret)
         settings_updates_layout.addWidget(btn_force_update)
 
@@ -237,4 +214,138 @@ class SettingsTabMixin:
 
         lay.addWidget(card)
         lay.addStretch(1)
-        return w
+        self._settings_legacy_page = w
+        self._settings_pages = QStackedWidget()
+        self._settings_pages.addWidget(w)
+        self._settings_dark_page = self._build_dark_settings_page()
+        self._settings_pages.addWidget(self._settings_dark_page)
+        return self._settings_pages
+
+    def _build_dark_settings_page(self) -> _DarkSettingsPage:
+        page = _DarkSettingsPage()
+        title = QLabel("Настройки")
+        title.setObjectName("darkSettingsTitle")
+        page.content_layout.addWidget(title)
+
+        def add_panel(name: str) -> QVBoxLayout:
+            panel = _SettingsPanel()
+            shadow = QGraphicsDropShadowEffect(panel)
+            shadow.setBlurRadius(24)
+            shadow.setOffset(0, 6)
+            shadow.setColor(QColor(0, 0, 0, 145))
+            apply_effect(panel, shadow)
+            layout = QVBoxLayout(panel)
+            layout.setContentsMargins(22, 18, 22, 20)
+            layout.setSpacing(9)
+            layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+            label = QLabel(name)
+            label.setObjectName("darkSettingsSection")
+            layout.addWidget(label)
+            layout.addSpacing(3)
+            page.panels.append(panel)
+            return layout
+
+        self._settings_dark_launch = add_panel("Запуск и трей")
+        self._settings_dark_updates = add_panel("Обновления")
+        self._settings_dark_actions = QGridLayout()
+        self._settings_dark_actions.setSpacing(8)
+        self._settings_dark_actions.setColumnStretch(0, 1)
+        self._settings_dark_actions.setColumnStretch(1, 1)
+        self._settings_dark_updates.addSpacing(2)
+        self._settings_dark_updates.addLayout(self._settings_dark_actions)
+
+        appearance = add_panel("Оформление")
+        self._settings_dark_theme = self._add_dark_option(appearance, "Тема")
+        self._settings_dark_language = self._add_dark_option(appearance, "Язык интерфейса")
+
+        self._settings_dark_tools = add_panel("Сетевые инструменты")
+        description = QLabel("Управление записями доменов в системном файле HOSTS.")
+        description.setObjectName("darkSettingsNote")
+        description.setWordWrap(True)
+        self._settings_dark_tools.addWidget(description)
+        page.content_layout.addLayout(page.grid)
+        page.content_layout.addWidget(self._build_dark_versions())
+        page.content_layout.addStretch()
+        page.update_columns()
+        return page
+
+    def _build_dark_versions(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("darkSettingsVersions")
+        columns = QHBoxLayout(bar)
+        columns.setContentsMargins(22, 12, 22, 12)
+        columns.setSpacing(18)
+        self._settings_version_values = []
+        for caption in ("Приложение", "Zapret · Flowseal", "Telegram-прокси"):
+            column = QVBoxLayout()
+            column.setSpacing(4)
+            title = QLabel(caption)
+            title.setObjectName("darkSettingsVersionCaption")
+            value = QLabel("—")
+            value.setObjectName("darkSettingsVersionValue")
+            column.addWidget(title)
+            column.addWidget(value)
+            columns.addLayout(column, 1)
+            self._settings_version_values.append(value)
+        return bar
+
+    def _refresh_settings_versions(self) -> None:
+        versions = (
+            app_version(),
+            updater.local_version(self.zapret_dir),
+            tg_proxy.local_version(self._tg_data_dir),
+        )
+        for label, version in zip(self._settings_version_values, versions):
+            label.setText(version or "—")
+
+    @staticmethod
+    def _add_dark_option(parent: QVBoxLayout, label: str) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        title = QLabel(label)
+        title.setObjectName("darkSettingsOption")
+        row.addWidget(title)
+        row.addStretch()
+        parent.addLayout(row)
+        return row
+
+    def _place_settings_controls(self, dark: bool) -> None:
+        page = self._settings_dark_page if dark else self._settings_legacy_page
+        if self._settings_pages.currentWidget() is page:
+            return
+
+        update_buttons = (self.btn_update_app, self.btn_force_update, self.btn_update_lists)
+        for index, (row, layout, _) in enumerate(self.settings_rows):
+            if dark:
+                group = self._settings_dark_launch if index < 4 else self._settings_dark_updates
+                group.insertWidget(2 + (index if index < 4 else index - 4), row)
+                layout.setContentsMargins(12, 2, 12, 2)
+            else:
+                self.settings_rows_layout.addWidget(row)
+                layout.setContentsMargins(18, 5, 18, 5)
+
+        checks = tuple(cb for _, _, cb in self.settings_rows)
+        if dark:
+            self._settings_dark_theme.addWidget(self.btn_theme_select)
+            self._settings_dark_language.addWidget(self.btn_lang)
+            for button, row, column, span in (
+                (self.btn_update_app, 0, 0, 1),
+                (self.btn_force_update, 0, 1, 1),
+                (self.btn_update_lists, 1, 0, 2),
+            ):
+                self._settings_dark_actions.addWidget(button, row, column, 1, span)
+            self._settings_dark_tools.addWidget(self.btn_hosts_dialog)
+            self._refresh_settings_versions()
+            order = (*checks, *update_buttons, self.btn_theme_select,
+                     self.btn_lang, self.btn_hosts_dialog)
+        else:
+            self._settings_legacy_language.addWidget(self.btn_lang)
+            self._settings_legacy_theme.insertWidget(1, self.btn_theme_select)
+            for widget in (*update_buttons, self.btn_hosts_dialog):
+                self.settings_updates_layout.addWidget(widget)
+            order = (self.btn_lang, *checks, self.btn_theme_select, *update_buttons, self.btn_hosts_dialog)
+        self._settings_pages.setCurrentWidget(page)
+        if dark:
+            page.update_columns()
+        for before, after in zip(order, order[1:]):
+            QWidget.setTabOrder(before, after)

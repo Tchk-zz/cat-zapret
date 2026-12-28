@@ -119,6 +119,21 @@ class VersionHelperTests(unittest.TestCase):
         expected = (root / "VERSION").read_text(encoding="utf-8").strip()
         self.assertEqual(su.local_version(), expected)
 
+    def test_portable_version_comes_from_bundle(self):
+        import sys
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundled = root / "bundle"
+            bundled.mkdir()
+            (bundled / "VERSION").write_text("1.9.7", encoding="utf-8")
+            with mock.patch.object(sys, "frozen", True, create=True), mock.patch.object(
+                sys, "_MEIPASS", str(bundled), create=True
+            ), mock.patch.object(sys, "executable", str(root / "ZapretGUI.exe")):
+                self.assertEqual(su.local_version(), "1.9.7")
+                (root / "VERSION").write_text("1.9.6", encoding="utf-8")
+                self.assertEqual(su.local_version(), "1.9.7")
+
     def test_package_version_is_not_hardcoded(self):
         # app/__init__.py used to hardcode "1.0.0" while the app shipped 1.8.x.
         # It must always agree with the VERSION file the updater compares.
@@ -150,12 +165,16 @@ class LatestReleaseTests(unittest.TestCase):
         self.assertIsNotNone(rel)
         self.assertEqual(rel.tag, "v9.9.9")
         self.assertEqual(rel.version, "9.9.9")
-        self.assertTrue(rel.download_url.endswith(su.INSTALLER_ASSET))
+        self.assertEqual(rel.download_url, "https://github.com/Tchk-zz/cat-zapret/releases/download/v9.9.9/ZapretGUI-Setup.exe")
         self.assertEqual(rel.sha256, "ab" * 32)
         self.assertEqual(stub.urls, [su.RELEASES_API])
 
     def test_release_without_installer_asset_is_ignored(self):
         payload = _api_payload(asset_name="ZapretGUI-portable.zip")
+        self.assertIsNone(self._latest(_FakeRequests(_FakeResponse(payload=payload))))
+
+    def test_unsigned_release_is_ignored(self):
+        payload = _api_payload(digest="")
         self.assertIsNone(self._latest(_FakeRequests(_FakeResponse(payload=payload))))
 
     def test_missing_tag_is_ignored(self):

@@ -44,7 +44,6 @@ def main() -> int:
                 mock.patch.object(MainWindow, "_fitted_window_size", lambda self, w, h: (w, h)), \
                 mock.patch.object(MainWindow, "_ensure_ready", lambda self: None), \
                 mock.patch.object(MainWindow, "check_updates_async", lambda self: None), \
-                mock.patch.object(MainWindow, "_tg_check_updates_async", lambda self: None), \
                 mock.patch.object(MainWindow, "_tg_restore_state", lambda self: None), \
                 mock.patch.object(Tray, "show", lambda self: None):
             win = MainWindow(AppConfig.load(), start_minimized=False)

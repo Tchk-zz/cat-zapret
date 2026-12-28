@@ -42,31 +42,20 @@ $tmp = Join-Path $env:TEMP ("zapret_" + [guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 $zip = Join-Path $tmp 'zapret.zip'
 
-$asset = $rel.assets | Where-Object { $_.name -like '*.zip' } | Select-Object -First 1
-if ($asset) {
-    Write-Host ("Downloading asset: " + $asset.name)
-    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -Headers $headers
-    # Verify SHA-256 against the digest advertised by GitHub. The API returns
-    # it as "sha256:<hex>"; we strip the prefix and compare. A mismatch is a
-    # hard error — better to abort the build than ship a corrupted winws.exe.
-    $actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
-    if ($asset.digest) {
-        $expected = $asset.digest -replace '^sha256:', ''
-        if ($actual -ne $expected.ToLower()) {
-            Write-Error "SHA-256 mismatch: expected $expected, got $actual"
-            Write-Error 'The downloaded asset is corrupted or tampered with. Re-run build.bat.'
-            exit 1
-        }
-        Write-Host "SHA-256 verified: $actual"
-    }
-} else {
-    Write-Host 'No zip asset found; downloading source zipball.'
-    Invoke-WebRequest -Uri $rel.zipball_url -OutFile $zip -Headers $headers
-    # Source zipballs have no asset.digest field — we can't verify them, but
-    # we still report the hash so a CI log can compare it across builds.
-    $actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
-    Write-Host "Source zipball SHA-256: $actual (no GitHub digest to compare)"
+$asset = $rel.assets | Where-Object {
+    $_.name -like '*.zip' -and $_.digest -match '^sha256:[0-9a-fA-F]{64}$'
+} | Select-Object -First 1
+if (-not $asset) {
+    throw 'Flowseal published no ZIP asset with a SHA-256 digest.'
 }
+Write-Host ("Downloading asset: " + $asset.name)
+Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -Headers $headers
+$actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
+$expected = ($asset.digest -replace '^sha256:', '').ToLower()
+if ($actual -ne $expected) {
+    throw "SHA-256 mismatch: expected $expected, got $actual"
+}
+Write-Host "SHA-256 verified: $actual"
 
 $ext = Join-Path $tmp 'x'
 Expand-Archive -Path $zip -DestinationPath $ext -Force
@@ -87,12 +76,11 @@ if (-not $serviceDir) {
     exit 1
 }
 
-# Locate the folder that actually contains bin\winws.exe (handles both the
-# flat release asset and the nested source zipball layouts).
-$winws = Get-ChildItem -Path $ext -Recurse -Filter 'winws.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+# Flowseal 2.x uses winws2 and Lua scripts.
+$engineName = if ($rel.tag_name -match '^v?2\.') { 'winws2.exe' } else { 'winws.exe' }
+$winws = Get-ChildItem -LiteralPath $ext -Recurse -Filter $engineName -File -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $winws) {
-    Write-Error 'winws.exe was not found in the downloaded archive.'
-    exit 1
+    throw "$engineName was not found in the downloaded archive."
 }
 # If winws.exe sits directly inside the extraction folder, "$winws.Directory"
 # IS the root we want. Only go one level up when winws is inside a real
@@ -114,7 +102,7 @@ Get-ChildItem -LiteralPath $srcRoot -Force |
 Copy-Item -LiteralPath $serviceDir.FullName -Destination $staged -Recurse -Force
 
 $required = @(
-    'bin\winws.exe',
+    ('bin\' + $engineName),
     'bin\WinDivert.dll',
     'bin\WinDivert64.sys',
     '.service\hosts',
@@ -124,6 +112,14 @@ $required = @(
     'lists\ipset-all.txt',
     'service.bat'
 )
+if ($engineName -eq 'winws2.exe') {
+    $required += @(
+        'bin\cygwin1.dll',
+        'lua\blobs.lua', 'lua\zapret-lib.lua', 'lua\zapret-antidpi.lua',
+        'lua\quic-upgrade.lua', 'lua\wssize-compensate.lua', 'lua\wssize-retry.lua',
+        'lists\list-google.txt', 'lists\ipset-exclude.txt'
+    )
+}
 $missing = @($required | Where-Object { -not (Test-Path (Join-Path $staged $_)) })
 $hasStrategy = @(Get-ChildItem -Path $staged -Filter 'general*.bat' -File -ErrorAction SilentlyContinue).Count -gt 0
 if ($missing.Count -gt 0 -or -not $hasStrategy) {

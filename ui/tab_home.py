@@ -584,19 +584,11 @@ class HomeTabMixin:
     def _refresh_home_cards(self) -> None:
         if not hasattr(self, "home_tg_srv"):
             return
-        try:
-            self.home_tg_srv.setText(str(tg_proxy.DEFAULT_HOST))
-            self.home_tg_port.setText(str(tg_proxy.DEFAULT_PORT))
-        except Exception:
-            pass
-        if hasattr(self, "tg_secret_value"):
-            txt = self.tg_secret_value.text().strip()
-            self.home_tg_secret.setText(txt if txt else "—")
-        running = False
-        try:
-            running = bool(self.tg_runner.is_running())
-        except Exception:
-            running = False
+        if hasattr(self, "tg_srv_value"):
+            self.home_tg_srv.setText(self.tg_srv_value.text())
+            self.home_tg_port.setText(self.tg_port_value.text())
+        self.home_tg_secret.setText(self._t("скрыт"))
+        running = self.tg_runner.is_ready()
         if running:
             self.home_tg_status_dot.setStyleSheet("color: #37c871; font-size: 14px; background: transparent;")
             self.home_tg_status_label.setText("\u0437\u0430\u043f\u0443\u0449\u0435\u043d")

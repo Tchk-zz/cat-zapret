@@ -99,6 +99,7 @@ class StrategyTabMixin:
         lay.setSpacing(14)
 
         custom_box = QGroupBox("\u0421\u0432\u043e\u044f \u0441\u0442\u0440\u0430\u0442\u0435\u0433\u0438\u044f (\u0430\u0440\u0433\u0443\u043c\u0435\u043d\u0442\u044b winws.exe)")
+        self.custom_strategy_box = custom_box
         custom_box.setObjectName("strategyBox")
         cbx = QVBoxLayout(custom_box)
         self.edit_name = QLineEdit()

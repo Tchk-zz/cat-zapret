@@ -19,17 +19,19 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import os
 import stat
-import subprocess
 import sys
 import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 from .applog import get_logger
+from .engine import LEGACY_ENGINE, LUA_ENGINE, LUA_RUNTIME_FILES, engine_for_version
 
 _log = get_logger("zapret-update")
 
@@ -39,8 +41,9 @@ except ImportError:  # pragma: no cover
     requests = None  # type: ignore
 
 REPO = "Flowseal/zapret-discord-youtube"
-LATEST_API = "https://api.github.com/repos/" + REPO + "/releases/latest"
-RELEASES_URL = "https://github.com/" + REPO + "/releases"
+GITHUB_REPO_API = f"https://api.github.com/repos/{REPO}"
+LATEST_API = f"{GITHUB_REPO_API}/releases/latest"
+RELEASES_URL = f"https://github.com/{REPO}/releases"
 
 # Our own marker, written after a confirmed update. This is the source of truth
 # for "what is installed" — the previous version compared against a file that
@@ -59,7 +62,7 @@ MANIFEST_VERSION = 1
 
 # User-owned files must survive every full bundle update, even if a future
 # upstream archive starts shipping placeholders with the same names.
-_PRESERVED_RUNTIME_PATHS = {"utils/game_filter.enabled"}
+_PRESERVED_RUNTIME_PATHS = {"utils/game_filter.enabled", "utils/youtube_ws.enabled"}
 
 # Defensive archive limits. The official bundle is only a few MiB; these
 # generous caps reject zip bombs/corrupt releases before any file is replaced.
@@ -69,47 +72,10 @@ MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
 MAX_MEMBER_BYTES = 64 * 1024 * 1024
 
 IS_WINDOWS = sys.platform.startswith("win")
-_NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
 
 
-def _run_quiet(args) -> None:
-    """Best-effort helper for releasing Windows locks before update."""
-    if not IS_WINDOWS:
-        return
-    try:
-        subprocess.run(
-            args,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            creationflags=_NO_WINDOW,
-            timeout=5,
-        )
-    except Exception:
-        # Best-effort helper command; the update itself can still succeed.
-        _log.warning("helper command failed", exc_info=True)
-
-
-def _release_windivert_locks(on_status=None) -> None:
-    """Stop winws/WinDivert holders of a file we failed to replace.
-
-    Called ONLY after a real write error: the WinDivert kernel driver can stay
-    loaded for a short time or be held by a leftover service. Stopping is safe
-    (winws loads WinDivert again on the next start), but `sc delete` is not:
-    it removed the service registration outright, which could break a running
-    system zapret service, so it is no longer done here.
-    """
-    if not IS_WINDOWS:
-        return
-    if on_status:
-        on_status("Файлы заняты: останавливаю winws.exe и драйвер WinDivert...")
-    _log.info("releasing winws/WinDivert locks before retrying a locked file")
-    _run_quiet(["taskkill", "/F", "/IM", "winws.exe", "/T"])
-    # Flowseal/winws versions use different service names across WinDivert
-    # releases. Stopping is best-effort; failures are ignored.
-    for name in ("WinDivert", "WinDivert14", "WinDivert1.4", "windivert"):
-        _run_quiet(["sc", "stop", name])
+def _wait_for_file_release(on_status=None) -> None:
+    """Give Windows time to release handles after the owned engine exits."""
     time.sleep(0.6)
 
 
@@ -181,11 +147,13 @@ def local_version(zapret_dir: Path) -> str:
     return ""
 
 
-def save_local_version(zapret_dir: Path, tag: str) -> None:
+def save_local_version(zapret_dir: Path, tag: str, *, strict: bool = False) -> None:
     """Record the installed version so we don't re-offer the same update."""
     try:
         (zapret_dir / INSTALLED_MARKER).write_text(_norm(tag), encoding="utf-8")
     except OSError:
+        if strict:
+            raise
         # Without this marker the same update is offered again next time.
         _log.warning(
             "could not record the installed strategy version in %s",
@@ -206,48 +174,59 @@ def latest_release(timeout: float = 10.0) -> Optional[ReleaseInfo]:
         r.raise_for_status()
         data = r.json()
     except Exception:
+        _log.warning("could not fetch the latest Flowseal release", exc_info=True)
         return None
-    zip_url = data.get("zipball_url")
-    digest: Optional[str] = None
-    digest_verified = False
-    for asset in data.get("assets", []) or []:
-        name = (asset.get("name") or "").lower()
-        if name.endswith(".zip"):
-            zip_url = asset.get("browser_download_url")
-            # GitHub populates `digest` as "sha256:<hex>" for release assets
-            # (https://docs.github.com/en/rest/releases/assets). We strip the
-            # algorithm prefix and keep just the hex digest for comparison.
-            raw_digest = asset.get("digest") or ""
-            if raw_digest.startswith("sha256:"):
-                digest = raw_digest[len("sha256:"):].strip().lower()
-                digest_verified = bool(digest)
-            break
-    return ReleaseInfo(
-        tag=data.get("tag_name", ""),
-        name=data.get("name", data.get("tag_name", "")),
-        zip_url=zip_url,
-        html_url=data.get("html_url", RELEASES_URL),
-        digest=digest,
-        digest_verified=digest_verified,
-        source_zip_url=data.get("zipball_url"),
-    )
+    if not isinstance(data, dict):
+        return None
+    tag = data.get("tag_name")
+    assets = data.get("assets")
+    if not isinstance(tag, str) or not tag or not isinstance(assets, list):
+        return None
+    quoted_tag = quote(tag, safe="")
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        name = asset.get("name")
+        digest = re.fullmatch(r"sha256:([a-fA-F0-9]{64})", str(asset.get("digest") or ""))
+        if not isinstance(name, str) or not name.lower().endswith(".zip") or not digest:
+            continue
+        return ReleaseInfo(
+            tag=tag,
+            name=data.get("name") or tag,
+            zip_url=f"{RELEASES_URL}/download/{quoted_tag}/{quote(name, safe='')}",
+            html_url=f"{RELEASES_URL}/tag/{quoted_tag}",
+            digest=digest[1].lower(),
+            digest_verified=True,
+            source_zip_url=f"{GITHUB_REPO_API}/zipball/{quoted_tag}",
+        )
+    _log.warning("upstream release has no verified ZIP asset: %s", tag)
+    return None
+
+
+def check_update(zapret_dir: Path) -> tuple[str, Optional[ReleaseInfo]]:
+    release = latest_release()
+    if release is None:
+        return "error", None
+    if _norm(release.tag) != _norm(local_version(zapret_dir)):
+        return "update", release
+    # A version marker may survive removal or quarantine of a required file.
+    if release.digest_verified:
+        engine = engine_for_version(release.tag)
+        expected_files = (
+            f"bin/{engine}", "bin/WinDivert.dll", "bin/WinDivert64.sys", "service.bat",
+            "lists/list-general.txt", "lists/list-exclude.txt", "lists/ipset-all.txt",
+            ".service/hosts", ".service/ipset-service.txt",
+        )
+        if engine == LUA_ENGINE:
+            expected_files += LUA_RUNTIME_FILES
+        if any(not (zapret_dir / name).is_file() for name in expected_files):
+            return "update", release
+    return "uptodate", release
 
 
 def update_available(zapret_dir: Path) -> Optional[ReleaseInfo]:
-    """Return a release only if it differs from the installed version."""
-    rel = latest_release()
-    if rel is None or not rel.tag:
-        return None
-    cur = _norm(local_version(zapret_dir))
-    if not cur:
-        # Baseline unknown: do NOT silently mark the latest release as installed.
-        # That made auto-update look "strange": a stale/unknown local bundle
-        # would be treated as current forever until the user forced a full
-        # update. Offer the latest release so the user can install it.
-        return rel
-    if _norm(rel.tag) == cur:
-        return None
-    return rel
+    status, release = check_update(zapret_dir)
+    return release if status == "update" else None
 
 
 def _common_root(names) -> str:
@@ -261,7 +240,7 @@ def _common_root(names) -> str:
     would have its top folder stripped and the file extracted to the wrong path.
     """
     # Known top-level content folders shipped by Flowseal's zapret bundle.
-    _CONTENT_TOPS = {".service", "bin", "lists", "utils", "corz", "opt", "src", "docs"}
+    _CONTENT_TOPS = {".service", "bin", "lists", "lua", "utils", "corz", "opt", "src", "docs"}
     norm = [n.replace("\\", "/") for n in names if n and not n.startswith("__MACOSX")]
     if not norm:
         return ""
@@ -288,6 +267,20 @@ def _normalise_rel_path(rel_path: str) -> str:
     while rel.startswith("./"):
         rel = rel[2:]
     return rel
+
+
+def _safe_relative_path(path: str) -> bool:
+    # Reject Windows aliases (including alternate data streams) consistently
+    # even when validation is run on another platform.
+    parts = path.replace("\\", "/").split("/")
+    for part in parts:
+        if not part or part in (".", "..") or part.endswith((" ", ".")):
+            return False
+        if re.search(r'[<>:"|?*\x00-\x1f]', part):
+            return False
+        if re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]", part.split(".")[0], re.I):
+            return False
+    return True
 
 
 def _is_preserved_path(rel_path: str) -> bool:
@@ -325,8 +318,7 @@ def _load_managed_files(zapret_dir: Path) -> set[str]:
         if not isinstance(raw, str):
             continue
         rel = _normalise_rel_path(raw)
-        parts = Path(rel).parts
-        if not rel or Path(rel).is_absolute() or ".." in parts or _is_preserved_path(rel):
+        if not _safe_relative_path(rel) or _is_preserved_path(rel):
             continue
         result.add(rel)
     return result
@@ -361,13 +353,14 @@ def _load_installed_sha256(zapret_dir: Path) -> str:
     return ""
 
 
-def _save_installed_sha256(zapret_dir: Path, digest: str) -> None:
+def _save_installed_sha256(zapret_dir: Path, digest: str, *, strict: bool = False) -> None:
     try:
         (zapret_dir / INSTALLED_SHA256_MARKER).write_text(
             digest.lower(), encoding="utf-8"
         )
     except OSError:
-        pass
+        if strict:
+            raise
 
 
 # Архив читается кусками: раньше весь файл тянулся одним requests.get с
@@ -425,7 +418,19 @@ def _download(url: str, tag: str, timeout: float, on_status=None) -> bytes:
     return bytes(buf)
 
 
+@dataclass(frozen=True)
+class UpdateResult:
+    status: str
+    message: str
+
+
 def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0, on_status=None) -> str:
+    return apply_release(rel, zapret_dir, timeout, on_status).message
+
+
+def apply_release(
+    rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0, on_status=None, *, before_write=None
+) -> UpdateResult:
     """Download the release zip, verify its SHA-256, and extract it in place.
 
     Integrity rules:
@@ -437,35 +442,37 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
         bytes is caught — that's the strongest signal a MITM/proxy tampered
         with the bytes between installs.
     """
+    rollback_failed = False
+    pending_reboot = []
+
+    def failed(message: str) -> UpdateResult:
+        return UpdateResult("repair_required" if rollback_failed or pending_reboot else "failed", message)
+
     if requests is None:
-        return "\u041c\u043e\u0434\u0443\u043b\u044c requests \u043d\u0435 \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d."
+        return failed("\u041c\u043e\u0434\u0443\u043b\u044c requests \u043d\u0435 \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d.")
     if not rel.zip_url:
-        return "\u0423 \u0440\u0435\u043b\u0438\u0437\u0430 \u043d\u0435\u0442 zip-\u0430\u0440\u0445\u0438\u0432\u0430."
+        return failed("\u0423 \u0440\u0435\u043b\u0438\u0437\u0430 \u043d\u0435\u0442 zip-\u0430\u0440\u0445\u0438\u0432\u0430.")
     if on_status:
         on_status("\u0417\u0430\u0433\u0440\u0443\u0437\u043a\u0430 " + (rel.tag or "zapret") + "...")
     try:
         payload = _download(rel.zip_url, rel.tag, timeout, on_status)
     except Exception as exc:  # noqa: BLE001
-        return "\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438: " + str(exc)
+        return failed("\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438: " + str(exc))
 
     if len(payload) > MAX_DOWNLOAD_BYTES:
-        return (
-            "Архив zapret слишком большой (лимит "
+        return failed("Архив zapret слишком большой (лимит "
             + str(MAX_DOWNLOAD_BYTES // (1024 * 1024))
-            + " МБ). Обновление отменено."
-        )
+            + " МБ). Обновление отменено.")
 
     # --- SHA-256 integrity check ---
     actual_digest = _sha256_hex(payload)
     if rel.digest_verified and rel.digest:
         # GitHub gave us a digest — mandatory match.
         if actual_digest.lower() != rel.digest.lower():
-            return (
-                "\u041d\u0430\u0440\u0443\u0448\u0435\u043d\u0430 \u0446\u0435\u043b\u043e\u0441\u0442\u043d\u043e\u0441\u0442\u044c \u0430\u0440\u0445\u0438\u0432\u0430: "
+            return failed("\u041d\u0430\u0440\u0443\u0448\u0435\u043d\u0430 \u0446\u0435\u043b\u043e\u0441\u0442\u043d\u043e\u0441\u0442\u044c \u0430\u0440\u0445\u0438\u0432\u0430: "
                 "SHA-256 \u043d\u0435 \u0441\u043e\u0432\u043f\u0430\u0434\u0430\u0435\u0442. "
                 "\u0412\u043e\u0437\u043c\u043e\u0436\u043d\u043e, \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0430 \u0431\u044b\u043b\u0430 \u043f\u043e\u0432\u0440\u0435\u0436\u0434\u0435\u043d\u0430 "
-                "\u0438\u043b\u0438 \u043f\u0435\u0440\u0435\u0445\u0432\u0430\u0447\u0435\u043d\u0430. \u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u043f\u043e\u043f\u044b\u0442\u043a\u0443."
-            )
+                "\u0438\u043b\u0438 \u043f\u0435\u0440\u0435\u0445\u0432\u0430\u0447\u0435\u043d\u0430. \u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u043f\u043e\u043f\u044b\u0442\u043a\u0443.")
     else:
         # GitHub gave no digest (source zipball). Still catch a tampered
         # re-download of the SAME tag by comparing to the hash we stored last
@@ -473,13 +480,11 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
         prev = _load_installed_sha256(zapret_dir)
         prev_tag = local_version(zapret_dir)
         if prev and prev_tag and _norm(prev_tag) == _norm(rel.tag) and prev != actual_digest.lower():
-            return (
-                "\u041f\u0440\u0435\u0434\u0443\u043f\u0440\u0435\u0436\u0434\u0435\u043d\u0438\u0435: \u0430\u0440\u0445\u0438\u0432 \u0442\u043e\u0433\u043e \u0436\u0435 \u0440\u0435\u043b\u0438\u0437\u0430 "
+            return failed("\u041f\u0440\u0435\u0434\u0443\u043f\u0440\u0435\u0436\u0434\u0435\u043d\u0438\u0435: \u0430\u0440\u0445\u0438\u0432 \u0442\u043e\u0433\u043e \u0436\u0435 \u0440\u0435\u043b\u0438\u0437\u0430 "
                 "\u0441\u043a\u0430\u0447\u0430\u043b\u0441\u044f \u0441 \u0434\u0440\u0443\u0433\u0438\u043c SHA-256, \u0447\u0435\u043c \u0432 \u043f\u0440\u043e\u0448\u043b\u044b\u0439 \u0440\u0430\u0437. "
                 "\u0412\u043e\u0437\u043c\u043e\u0436\u043d\u043e, \u043f\u0440\u043e\u0432\u0430\u0439\u0434\u0435\u0440 \u043f\u043e\u0434\u043c\u0435\u043d\u044f\u0435\u0442 \u0442\u0440\u0430\u0444\u0438\u043a. "
                 "\u0415\u0441\u043b\u0438 \u0432\u044b \u0434\u043e\u0432\u0435\u0440\u044f\u0435\u0442\u0435 \u0441\u0435\u0442\u0438, "
-                "\u0443\u0434\u0430\u043b\u0438\u0442\u0435 \u0444\u0430\u0439\u043b " + INSTALLED_SHA256_MARKER + " \u0438 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435."
-            )
+                "\u0443\u0434\u0430\u043b\u0438\u0442\u0435 \u0444\u0430\u0439\u043b " + INSTALLED_SHA256_MARKER + " \u0438 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435.")
 
     # The official release asset omits dot-directories on Windows. Download the
     # immutable tag zipball as a supplement and merge only .service/* from it.
@@ -498,9 +503,9 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
                 rel.source_zip_url, rel.tag, timeout, on_status
             )
         except Exception as exc:  # noqa: BLE001
-            return "Ошибка загрузки полного комплекта zapret: " + str(exc)
+            return failed("Ошибка загрузки полного комплекта zapret: " + str(exc))
         if len(source_payload) > MAX_DOWNLOAD_BYTES:
-            return "Исходный архив zapret слишком большой. Обновление отменено."
+            return failed("Исходный архив zapret слишком большой. Обновление отменено.")
 
     # Блокировки снимаем лениво. Раньше апдейтер на КАЖДОМ обновлении
     # убивал winws.exe и удалял службы WinDivert ещё до распаковки — даже
@@ -519,13 +524,13 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
     # the core engine/driver may remain from the old release.
     critical_names = {
         "bin/winws.exe",
+        "bin/winws2.exe",
         "bin/WinDivert.dll",
         "bin/WinDivert64.sys",
         "bin/WinDivert32.sys",
         "bin/cygwin1.dll",
     }
     critical_skipped = []
-    pending_reboot = []
     # Original bytes for every touched path. This lets us restore the previous
     # coherent bundle if any critical replacement or catalog rebuild fails.
     backups = {}
@@ -536,14 +541,16 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
         backups[target] = target.read_bytes() if target.exists() else None
 
     def _rollback() -> None:
+        nonlocal rollback_failed
         for target, original in reversed(list(backups.items())):
             try:
                 if original is None:
                     target.unlink(missing_ok=True)
-                else:
+                elif not target.exists() or target.read_bytes() != original:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(original)
             except OSError:
+                rollback_failed = True
                 _log.error("rollback failed for %s", target, exc_info=True)
 
     # Критичны только исполняемые файлы движка в bin/. Раньше любой пропущенный
@@ -569,8 +576,7 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
         rel_norm = _normalise_rel_path(rel_path)
         if _is_preserved_path(rel_norm):
             return
-        rel_parts = Path(rel_norm).parts
-        if Path(rel_norm).is_absolute() or ".." in rel_parts:
+        if not _safe_relative_path(rel_norm):
             _record_skip(rel_norm)
             return
         target = zapret_dir / rel_norm
@@ -591,6 +597,11 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             _remember_original(target)
+            # Avoid rewriting a loaded identical driver (in particular the
+            # same WinDivert64.sys shipped in 1.10.4 and 2.0.0).
+            if backups[target] == data:
+                extracted += 1
+                return
             try:
                 with open(target, "wb") as dst:
                     dst.write(data)
@@ -599,7 +610,7 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
             except OSError:
                 if not locks_released:
                     locks_released = True
-                    _release_windivert_locks(on_status)
+                    _wait_for_file_release(on_status)
                     try:
                         with open(target, "wb") as dst:
                             dst.write(data)
@@ -634,19 +645,19 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
         with zipfile.ZipFile(io.BytesIO(payload)) as zf:
             infos = zf.infolist()
             if len(infos) > MAX_ARCHIVE_ENTRIES:
-                return "В архиве zapret слишком много файлов. Обновление отменено."
+                return failed("В архиве zapret слишком много файлов. Обновление отменено.")
             total_size = 0
             for info in infos:
                 total_size += info.file_size
                 if info.file_size > MAX_MEMBER_BYTES:
-                    return "Файл в архиве zapret превышает безопасный размер: " + info.filename
+                    return failed("Файл в архиве zapret превышает безопасный размер: " + info.filename)
                 if total_size > MAX_UNCOMPRESSED_BYTES:
-                    return "Распакованный архив zapret превышает безопасный размер."
+                    return failed("Распакованный архив zapret превышает безопасный размер.")
                 if info.flag_bits & 0x1:
-                    return "Зашифрованные файлы в архиве zapret не поддерживаются."
+                    return failed("Зашифрованные файлы в архиве zapret не поддерживаются.")
                 mode = (info.external_attr >> 16) & 0xFFFF
                 if stat.S_ISLNK(mode):
-                    return "Символические ссылки в архиве zapret запрещены: " + info.filename
+                    return failed("Символические ссылки в архиве zapret запрещены: " + info.filename)
             names = [info.filename for info in infos]
             # GitHub zipball nests everything under a top folder — strip it.
             root = _common_root(names)
@@ -656,11 +667,17 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
                  else name.replace("\\", "/"))
                 for name in names
             }
+            engine = (
+                engine_for_version(rel.tag) if rel.digest_verified
+                else (LUA_ENGINE if f"bin/{LUA_ENGINE}" in rel_names else LEGACY_ENGINE)
+            )
             required = {
-                "bin/winws.exe",
+                f"bin/{engine}",
                 "bin/WinDivert.dll",
                 "bin/WinDivert64.sys",
             }
+            if engine == LUA_ENGINE:
+                required.update(LUA_RUNTIME_FILES)
             if rel.source_zip_url:
                 # Normal GitHub releases use the verified Windows asset as the
                 # primary archive. Calling that update complete is only valid
@@ -680,33 +697,39 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
             )
             if missing or not has_strategy:
                 detail = ", ".join(missing) if missing else "стратегии general*.bat"
-                return "Архив zapret неполный, отсутствуют: " + detail + "."
-            root_resolved = zapret_dir.resolve()
+                return failed("Архив zapret неполный, отсутствуют: " + detail + ".")
+            corrupt_member = zf.testzip()
+            if corrupt_member:
+                return failed("Повреждён файл в архиве zapret: " + corrupt_member)
+            primary_members = []
+            archive_paths = set()
             for member in names:
                 norm = member.replace("\\", "/")
                 rel_path = norm[len(root):] if root and norm.startswith(root) else norm
                 if not rel_path or member.endswith("/"):
                     continue
-                rel_parts = Path(rel_path).parts
                 # Security: never allow a malicious/corrupt archive entry to
                 # escape zapret_dir (Zip Slip via ../ or absolute paths).
-                if Path(rel_path).is_absolute() or ".." in rel_parts:
+                if not _safe_relative_path(rel_path):
                     _record_skip(rel_path)
                     if on_status:
                         on_status("Пропущен небезопасный путь в архиве: " + rel_path)
                     continue
-                with zf.open(member) as src:
-                    data = src.read()
-                _install_bytes(rel_path, data)
+                canonical = rel_path.casefold()
+                if canonical in archive_paths:
+                    return failed("Дублирующийся путь в архиве: " + rel_path)
+                archive_paths.add(canonical)
+                primary_members.append((rel_path, member))
     except zipfile.BadZipFile:
         _rollback()
-        return "Скачанный архив повреждён, попробуйте ещё раз."
+        return failed("Скачанный архив повреждён, попробуйте ещё раз.")
     except Exception as exc:  # noqa: BLE001
         _rollback()
-        return "Ошибка распаковки: " + str(exc)
+        return failed("Ошибка распаковки: " + str(exc))
 
     # Merge hidden service data from the tag source archive. The official
     # release asset currently contains no .service directory at all.
+    supplement = {}
     if source_payload is not None:
         try:
             with zipfile.ZipFile(io.BytesIO(source_payload)) as source_zf:
@@ -750,17 +773,16 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
                         or not rel_path.startswith(".service/")
                     ):
                         continue
-                    if (
-                        Path(rel_path).is_absolute()
-                        or ".." in Path(rel_path).parts
-                    ):
+                    if not _safe_relative_path(rel_path):
                         raise ValueError(
                             "небезопасный путь в исходном архиве: "
                             + rel_path
                         )
-                    service_found.add(rel_path.casefold())
-                    if rel_path not in new_managed:
-                        _install_bytes(rel_path, source_zf.read(info))
+                    canonical = rel_path.casefold()
+                    if canonical in service_found:
+                        raise ValueError("дублирующийся служебный путь: " + rel_path)
+                    service_found.add(canonical)
+                    supplement[rel_path] = source_zf.read(info)
                 required_service = {
                     ".service/hosts",
                     ".service/ipset-service.txt",
@@ -775,10 +797,29 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
                     )
         except zipfile.BadZipFile:
             _rollback()
-            return "Исходный архив zapret повреждён. Обновление отменено."
+            return failed("Исходный архив zapret повреждён. Обновление отменено.")
         except Exception as exc:  # noqa: BLE001
             _rollback()
-            return "Ошибка подготовки полного комплекта zapret: " + str(exc)
+            return failed("Ошибка подготовки полного комплекта zapret: " + str(exc))
+
+    planned = {path.casefold() for path, _ in primary_members}
+    required_service = {".service/hosts", ".service/ipset-service.txt"}
+    available = planned | {path.casefold() for path in supplement}
+    if rel.source_zip_url and not required_service <= available:
+        return failed("В архиве отсутствуют обязательные файлы .service.")
+    root_resolved = zapret_dir.resolve()
+    try:
+        if before_write is not None and not before_write():
+            return failed("Движок не удалось остановить или операция отменена.")
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            for rel_path, member in primary_members:
+                _install_bytes(rel_path, archive.read(member))
+        for rel_path, data in supplement.items():
+            if rel_path.casefold() not in planned:
+                _install_bytes(rel_path, data)
+    except Exception as exc:
+        _rollback()
+        return failed("Ошибка применения обновления: " + str(exc))
 
     # Whether the tag source was the primary archive or a supplement, a modern
     # release must actually install the two service inputs that were previously
@@ -793,26 +834,22 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
         missing_service = sorted(required_service - installed_casefold)
         if missing_service:
             _rollback()
-            return (
-                "Полный комплект zapret не установлен, отсутствуют: "
+            return failed("Полный комплект zapret не установлен, отсутствуют: "
                 + ", ".join(missing_service)
-                + ". Обновление отменено."
-            )
+                + ". Обновление отменено.")
 
     # A complete bundle update is all-or-nothing. Silently accepting any failed
     # helper/list write recreates the mixed-version installs this prevents.
     if write_failures:
         _rollback()
-        failed = ", ".join(dict.fromkeys(write_failures[:8]))
+        failed_paths = ", ".join(dict.fromkeys(write_failures[:8]))
         if len(write_failures) > 8:
-            failed += ", ..."
-        return (
-            "Обновление выполнено частично до " + rel.tag
-            + ": не удалось заменить файлы: " + failed
+            failed_paths += ", ..."
+        return failed("Обновление выполнено частично до " + rel.tag
+            + ": не удалось заменить файлы: " + failed_paths
             + ". Все уже записанные файлы возвращены к предыдущей версии. "
             "Закройте zapret/службу или добавьте папку в исключения антивируса "
-            "и повторите обновление."
-        )
+            "и повторите обновление.")
 
     if pending_reboot:
         try:
@@ -825,13 +862,11 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
         # The new driver bytes are staged: Windows will swap them at boot. The
         # release is deliberately NOT marked as installed, so the update is
         # re-verified after the reboot.
-        return (
-            "Обновление подготовлено до " + rel.tag + ": распаковано "
+        return UpdateResult("reboot_required", "Обновление подготовлено до " + rel.tag + ": распаковано "
             + str(extracted)
             + " файлов.\n\nНекоторые драйверные файлы были заняты и будут заменены Windows при следующей перезагрузке: "
             + files
-            + ".\n\nПерезагрузите компьютер, затем запустите приложение снова."
-        )
+            + ".\n\nПерезагрузите компьютер, затем запустите приложение снова.")
 
     # Remove only files recorded in the previous upstream manifest. Unknown
     # local files are never guessed/deleted during migration; from this update
@@ -847,12 +882,10 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
                 removed_stale += 1
         except OSError as exc:
             _rollback()
-            return (
-                "Не удалось удалить устаревший файл "
+            return failed("Не удалось удалить устаревший файл "
                 + rel_path
                 + ": "
-                + str(exc)
-            )
+                + str(exc))
 
     # If core binaries were not replaced, do not rebuild/mark the release as
     # installed. Otherwise the UI would say "updated" while winws/driver are
@@ -862,12 +895,10 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
         crit = ", ".join(critical_skipped[:6])
         if len(critical_skipped) > 6:
             crit += ", ..."
-        return (
-            "Обновление выполнено частично до " + rel.tag + ": распаковано "
+        return failed("Обновление выполнено частично до " + rel.tag + ": распаковано "
             + str(extracted) + " файлов, но не удалось заменить важные файлы: "
             + crit + ".\n\nЗакройте zapret, остановите службу zapret/процессы winws.exe "
-            "или добавьте папку zapret в исключения антивируса, затем повторите обновление."
-        )
+            "или добавьте папку zapret в исключения антивируса, затем повторите обновление.")
 
     # Convert Flowseal's recipes into the app catalog while retaining every
     # upstream BAT (especially service.bat) as part of the complete bundle.
@@ -875,7 +906,7 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
         from . import strategy_catalog
         _remember_original(zapret_dir / strategy_catalog.CATALOG_FILENAME)
         strategy_count = strategy_catalog.rebuild_from_bats(
-            zapret_dir, delete_bats=False
+            zapret_dir, delete_bats=False, engine=engine
         )
         if strategy_count <= 0:
             raise ValueError(
@@ -887,11 +918,9 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
         # remain visible and retryable instead of being reported as success.
         _log.error("could not rebuild the strategy catalog after the update", exc_info=True)
         _rollback()
-        return (
-            "Файлы zapret распакованы, но каталог стратегий не обновлён: "
+        return failed("Файлы zapret распакованы, но каталог стратегий не обновлён: "
             + str(exc)
-            + ". Обновление не отмечено завершённым; повторите попытку."
-        )
+            + ". Обновление не отмечено завершённым; повторите попытку.")
 
     # Record the exact upstream ownership set only after files and strategy
     # catalog are coherent. This enables safe deletion of upstream-removed files
@@ -902,16 +931,20 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
         _save_managed_files(zapret_dir, rel.tag, new_managed)
     except OSError as exc:
         _rollback()
-        return (
-            "Не удалось записать манифест полного обновления zapret: "
-            + str(exc)
-        )
+        return failed("Не удалось записать манифест полного обновления zapret: "
+            + str(exc))
 
-    # Record the version so the same update isn't offered again.
-    save_local_version(zapret_dir, rel.tag)
-    # Store the digest so a re-download of the SAME tag with DIFFERENT bytes
-    # (MITM / partial download / corrupted cache) is caught next time.
-    _save_installed_sha256(zapret_dir, actual_digest)
+    # Commit version and hash with the rest of the bundle. If either fails,
+    # restore the previous core and catalog together.
+    try:
+        for marker in (INSTALLED_MARKER, INSTALLED_SHA256_MARKER, REBOOT_PENDING_MARKER):
+            _remember_original(zapret_dir / marker)
+        save_local_version(zapret_dir, rel.tag, strict=True)
+        _save_installed_sha256(zapret_dir, actual_digest, strict=True)
+        (zapret_dir / REBOOT_PENDING_MARKER).unlink(missing_ok=True)
+    except OSError as exc:
+        _rollback()
+        return failed("Не удалось записать версию Zapret: " + str(exc))
     msg = "Обновлено до " + rel.tag + ": распаковано " + str(extracted) + " файлов."
     if removed_stale:
         msg += " Удалено устаревших файлов: " + str(removed_stale) + "."
@@ -920,4 +953,4 @@ def download_and_apply(rel: ReleaseInfo, zapret_dir: Path, timeout: float = 60.0
         if len(skipped_paths) > 6:
             shown += ", ..."
         msg += " Пропущено " + str(skipped) + " неключевых файлов: " + shown + "."
-    return msg
+    return UpdateResult("updated", msg)

@@ -739,6 +739,104 @@ QScrollBar::handle:vertical, QScrollBar::handle:horizontal { background: #5a5a5a
 QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover { background: #777777; }
 QLabel#tgFieldLabel { color: #c8c8c8; }
 QToolTip { background: #202020; color: #ffffff; border: 1px solid #4a4a4a; }
+
+/* Dark Settings uses the painted Home card surface and static controls. */
+QScrollArea#darkSettingsScroll, QScrollArea#darkSettingsScroll > QWidget > QWidget,
+QWidget#darkSettingsContent {
+    background: transparent;
+    border: none;
+}
+QWidget#darkSettingsContent QLabel#darkSettingsTitle {
+    color: #ffffff;
+    font-size: 30px;
+    font-weight: 800;
+}
+QFrame#darkSettingsVersions {
+    background: #1e1e20;
+    border: 1px solid #383a3e;
+    border-radius: 14px;
+}
+QWidget#darkSettingsContent QLabel#darkSettingsVersionCaption {
+    color: #babcc0;
+    font-size: 12px;
+    font-weight: 550;
+}
+QWidget#darkSettingsContent QLabel#darkSettingsVersionValue {
+    color: #f3f3f4;
+    font-size: 15px;
+    font-weight: 700;
+}
+QWidget#darkSettingsContent QLabel#darkSettingsSection {
+    color: #ffffff;
+    font-size: 22px;
+    font-weight: 750;
+}
+QWidget#darkSettingsContent QLabel#darkSettingsOption {
+    color: #efeff0;
+    font-size: 15px;
+    font-weight: 550;
+}
+QWidget#darkSettingsContent QLabel#darkSettingsNote {
+    color: #bdbdc0;
+    font-size: 13px;
+}
+QWidget#darkSettingsContent QFrame#settingsRow {
+    background: #242425;
+    border: 1px solid #353638;
+    border-radius: 10px;
+    min-height: 39px;
+}
+QWidget#darkSettingsContent QFrame#settingsRow:hover {
+    background: #2b2b2d;
+    border-color: #4a4b4e;
+}
+QWidget#darkSettingsContent QCheckBox#settingsCheck {
+    color: #efeff0;
+    font-size: 14px;
+    font-weight: 550;
+    padding: 2px 0;
+    spacing: 11px;
+}
+QWidget#darkSettingsContent QCheckBox#settingsCheck::indicator {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+}
+QWidget#darkSettingsContent QPushButton {
+    min-height: 23px;
+    padding: 8px 14px;
+    border-radius: 10px;
+    border: 1px solid #4a4b4f;
+    background: #2a2a2c;
+    color: #f4f4f4;
+    font-size: 14px;
+    font-weight: 650;
+}
+QWidget#darkSettingsContent QPushButton#settingsPrimaryBtn,
+QWidget#darkSettingsContent QPushButton#settingsSoftBtn {
+    text-align: left;
+}
+QWidget#darkSettingsContent QPushButton#settingsLangBtn,
+QWidget#darkSettingsContent QPushButton#secondaryBtn {
+    min-width: 90px;
+    text-align: center;
+}
+QWidget#darkSettingsContent QPushButton:hover {
+    background: #38383b;
+    border-color: #686a70;
+}
+QWidget#darkSettingsContent QPushButton:pressed {
+    background: #242425;
+}
+QWidget#darkSettingsContent QPushButton:focus,
+QWidget#darkSettingsContent QCheckBox#settingsCheck:focus::indicator {
+    border-color: #bcbfc6;
+}
+QWidget#darkSettingsContent QPushButton:disabled {
+    background: #242425;
+    color: #858589;
+    border-color: #38393b;
+}
 """
 
 

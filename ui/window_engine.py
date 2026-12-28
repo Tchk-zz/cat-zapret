@@ -1,6 +1,8 @@
 """Engine start/stop, connectivity checks and status indicators."""
 from __future__ import annotations
 
+from subprocess import SubprocessError
+
 from PyQt6.QtCore import QPropertyAnimation, QThread
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QMessageBox
@@ -64,7 +66,11 @@ class EngineControlMixin:
             # User declined to stop the service. Launching winws now would
             # instantly fail with a WinDivert conflict, so abort.
             return False
-        msg = self.service.stop()
+        try:
+            msg = self.service.stop()
+        except (OSError, SubprocessError) as exc:
+            self._log(str(exc))
+            return False
         self._log("[\u0441\u043b\u0443\u0436\u0431\u0430] " + msg)
         # Give WinDivert a moment to actually release the filter before we
         # re-grab it. This used to be QTimer.singleShot(500, lambda: None),
@@ -76,9 +82,14 @@ class EngineControlMixin:
         import time as _time
 
         _time.sleep(0.6)
-        return True
+        if self.service.wait_until_stopped(timeout=0):
+            return True
+        QMessageBox.warning(self, self._msg_title("Служба zapret"), self._t("Служба ещё не остановлена."))
+        return False
 
     def start_engine(self) -> None:
+        if self._shutdown_requested or self._update_thread or self._auto_thread:
+            return
         strat = self._current_strategy()
         if strat is None:
             StyledPopup(
@@ -94,11 +105,15 @@ class EngineControlMixin:
         # winws would crash instantly with a WinDivert conflict.
         if not self._warn_service_conflict():
             return
+        if strat.engine != self.manager.winws_path().name:
+            StyledPopup("Ошибка запуска", f"Стратегия предназначена для {strat.engine}.",
+                        self, error_style=True).exec()
+            return
         self._user_stop = False
         self._suppress_next_engine_exit_popup = False
         try:
             self.runner.start(strat)
-            self.config.last_working_strategy = strat.key
+            self.config.selected_strategy = strat.key
             self.config.save()
         except Exception as exc:  # noqa: BLE001
             StyledPopup(
@@ -157,7 +172,7 @@ class EngineControlMixin:
         ).exec()
 
     def manual_check(self) -> None:
-        if self._check_thread is not None:
+        if self._shutdown_requested or self._check_thread or self._update_thread or self._auto_thread:
             return
         self.btn_check.setEnabled(False)
         if getattr(self, "_action_deco_active", False) and hasattr(self, "btn_check_deco_title"):
@@ -165,6 +180,7 @@ class EngineControlMixin:
         else:
             self.btn_check.setText(self._t("Проверка..."))
         self._log("[\u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0430] \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 \u0434\u043e\u0441\u0442\u0443\u043f\u0430...")
+        self._checked_strategy = self.runner.current_strategy if self.runner.is_running() else None
         worker = CheckWorker(self.config.connectivity_timeout)
         thread = QThread(self)
         self._check_worker = worker
@@ -180,6 +196,12 @@ class EngineControlMixin:
             self._check_thread.wait()
             self._check_thread = None
             self._check_worker = None
+        if self._shutdown_requested:
+            return
+        strategy = self._checked_strategy
+        if res.ok and strategy is not None and strategy is self.runner.current_strategy and self.runner.is_running():
+            self.config.last_working_strategy = strategy.key
+            self.config.save()
         self.btn_check.setEnabled(True)
         if getattr(self, "_action_deco_active", False) and hasattr(self, "btn_check_deco_title"):
             self.btn_check_deco_title.setText(self._t("Тест обхода"))
@@ -197,7 +219,6 @@ class EngineControlMixin:
             self.btn_toggle.set_running(on)
         # The glow around the power button only makes sense on the procedural
         # purple theme. Image themes and flat presets disable it.
-        from .themes_catalog import is_image_theme
         cur = getattr(self, "current_theme", "purple")
         # Dark-theme cat emotion: stopped = closed eyes, running = open eyes.
         # Both pixmaps share an identical canvas and alpha mask, so the swap is
@@ -216,7 +237,7 @@ class EngineControlMixin:
             if hasattr(self, "_glow"):
                 self._glow.setColor(QColor(60, 220, 130) if on else QColor(255, 76, 92))
                 self._glow.setBlurRadius(64)
-        elif cur == "light" or is_image_theme(cur):
+        elif cur == "light":
             self._stop_glow()
         elif on:
             self._start_glow()
@@ -261,13 +282,13 @@ class EngineControlMixin:
         if running:
             strat = self.runner.current_strategy
             name = strat.name if strat else ""
-            self.status_label.setText(self._t("подключено"))
+            self.status_label.setText(self._t("Движок запущен"))
             self.tray.set_state("running", name or "работает")
             if hasattr(self, "run_field"):
                 self.run_field.setText(name or "\u2014")
             self._set_power_state(True)
         else:
-            self.status_label.setText(self._t("отключено"))
+            self.status_label.setText(self._t("Движок остановлен"))
             self.tray.set_state("stopped", "остановлен")
             if hasattr(self, "run_field"):
                 self.run_field.setText("\u2014")

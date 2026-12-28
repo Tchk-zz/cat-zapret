@@ -29,7 +29,7 @@ class ListsMixin:
             args_filter=self._engine_args_filter,
         )
 
-    def _apply_user_lists(self) -> None:
+    def _apply_user_lists(self) -> bool:
         """Write include/exclude user lists from the saved selections."""
         try:
             from app import exclusions
@@ -41,8 +41,15 @@ class ListsMixin:
                 exclude_presets=self.config.exclude_presets or [],
                 exclude_custom=self.config.exclude_custom or [],
             )
-        except Exception:
-            pass
+        except OSError as exc:
+            self._report_rules_error(exc)
+            return False
+        return True
+
+    def _report_rules_error(self, exc: Exception) -> None:
+        message = self._t("Не удалось применить правила: ") + str(exc)
+        self.progress_label.setText(message)
+        self._log("[lists] " + message)
 
     def _restart_engine_if_running(self) -> None:
         """Reload winws so changed user lists take effect immediately."""
@@ -53,8 +60,8 @@ class ListsMixin:
                     self._user_stop = False
                     self.runner.start(strat)
                     self._refresh_status()
-        except Exception:
-            pass
+        except (OSError, RuntimeError) as exc:
+            self._report_rules_error(exc)
 
     def _toggle_service(self, kind: str, sid: str, enabled: bool) -> None:
         if kind == "include" and sid == "roblox":
@@ -71,17 +78,17 @@ class ListsMixin:
         elif not enabled and sid in cur:
             cur.remove(sid)
         setattr(self.config, field_name, cur)
-        self.config.save()
-        self._apply_user_lists()
-        self._restart_engine_if_running()
+        if self._apply_user_lists():
+            self.config.save()
+            self._restart_engine_if_running()
 
     def _set_custom_domains(self, kind: str, text: str) -> None:
         field_name = "include_custom" if kind == "include" else "exclude_custom"
         domains = [p for p in text.replace(",", " ").replace(";", " ").split() if p]
         setattr(self.config, field_name, domains)
-        self.config.save()
-        self._apply_user_lists()
-        self._restart_engine_if_running()
+        if self._apply_user_lists():
+            self.config.save()
+            self._restart_engine_if_running()
 
     def _service_display_name(self, name: str) -> str:
         """Short labels for the compact Games/Services layout."""
@@ -127,6 +134,7 @@ class ListsMixin:
             if kind == "include" and svc.id == "roblox":
                 # Under "Применять обход", Roblox drives the full combine
                 # toggle (UDP place-join + ipset), not just a domain hostlist.
+                self.roblox_combine_checkbox = cb
                 cb.setChecked(bool(getattr(self.config, "roblox_combine", False)))
                 cb.setToolTip(
                     "Объединяет выбранную стратегию с обходом для Roblox "

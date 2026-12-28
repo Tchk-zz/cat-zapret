@@ -8,11 +8,15 @@ executable is migrated automatically on first run.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
+
+from .engine import engine_path
 
 
 def app_dir() -> Path:
@@ -34,6 +38,26 @@ def config_path() -> Path:
     return default_data_dir() / "config.json"
 
 
+def write_json_atomically(target: Path, data: dict) -> None:
+    pending = None
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent, delete=False
+        ) as stream:
+            pending = Path(stream.name)
+            json.dump(data, stream, indent=2, ensure_ascii=False, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        pending.replace(target)
+    finally:
+        if pending is not None:
+            try:
+                pending.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 @dataclass
 class AppConfig:
     # Path to the unpacked zapret-discord-youtube folder. If empty, the app
@@ -41,6 +65,7 @@ class AppConfig:
     zapret_dir: str = ""
     # Name of the last strategy that successfully passed connectivity checks.
     last_working_strategy: str = ""
+    selected_strategy: str = ""
     # Start the last working strategy automatically on launch.
     autostart_strategy: bool = False
     # Launch the GUI together with Windows.
@@ -123,34 +148,41 @@ class AppConfig:
             else:
                 return cls()
         try:
-            data: Dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("settings must be a JSON object")
         except (OSError, ValueError):
-            # Corrupted or unreadable file: fall back to defaults, but leave a
-            # trace -- otherwise the user just sees all settings reset.
             from .applog import get_logger
             get_logger("config").warning(
-                "could not read settings from %s, using defaults",
-                path,
-                exc_info=True,
+                "could not read settings from %s, using defaults", path, exc_info=True
             )
             return cls()
-        known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
-        clean = {k: v for k, v in data.items() if k in known}
-        return cls(**clean)
+
+        defaults = asdict(cls())
+        values = {}
+        for key, default in defaults.items():
+            value = data.get(key, default)
+            if isinstance(default, float):
+                valid = type(value) in (int, float) and 0 <= value <= 3600 and math.isfinite(value)
+            elif isinstance(default, list):
+                valid = isinstance(value, list) and all(isinstance(item, str) for item in value)
+            else:
+                valid = type(value) is type(default)
+            if valid:
+                values[key] = value
+        if values.get("theme") not in ("purple", "light", "dark"):
+            values["theme"] = "purple"
+        if values.get("language") not in ("ru", "en"):
+            values["language"] = "ru"
+        return cls(**values)
 
     def save(self) -> None:
+        target = config_path()
         try:
-            config_path().parent.mkdir(parents=True, exist_ok=True)
-            config_path().write_text(
-                json.dumps(asdict(self), indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
-        except OSError:
-            # Settings are lost for this session but the app must keep running.
+            write_json_atomically(target, asdict(self))
+        except (OSError, ValueError):
             from .applog import get_logger
-            get_logger("config").warning(
-                "could not save settings to %s", config_path(), exc_info=True
-            )
+            get_logger("config").warning("could not save settings to %s", target, exc_info=True)
 
     def resolve_zapret_dir(self) -> Optional[Path]:
         """Return the zapret folder, auto-detecting it if not configured."""
@@ -173,7 +205,7 @@ class AppConfig:
             # C:\zapret from a previous version) from trapping the app and
             # blocking auto-connect to our own managed folder.
             try:
-                if (p / "bin" / "winws.exe").exists():
+                if engine_path(p).is_file():
                     return p
             except OSError:
                 pass
@@ -200,7 +232,7 @@ def _autodetect_zapret_dir() -> Optional[Path]:
         candidates.append(base.parent / name)
     for c in candidates:
         try:
-            if (c / "bin" / "winws.exe").exists():
+            if engine_path(c).is_file():
                 return c
         except OSError:
             continue
