@@ -460,12 +460,11 @@ def test_theme_persists_after_window_rebuild(main_window, isolated_env):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows tg:// handler")
 def test_tg_open_waits_for_bound_port(main_window, monkeypatch):
-    import os
     from app import tg_proxy
     win = main_window
     started, opened = [], []
     monkeypatch.setattr(win, "_tg_start_safe", lambda: started.append(True))
-    monkeypatch.setattr(os, "startfile", opened.append)
+    monkeypatch.setattr("ui.tab_telegram.open_proxy_link", opened.append)
     win.tg_open_in_telegram()
     assert started and not opened
     cfg = tg_proxy.read_config(win._tg_data_dir)
@@ -663,3 +662,83 @@ def test_dark_versions_cat_blinks_and_tracks_the_yarn(main_window, qtbot):
         assert high_y < low_y
     for left, right in zip(*offsets):
         assert abs(left - right) < 1.5
+
+@pytest.mark.parametrize("theme", ["dark", "purple", "light"])
+def test_compact_layout(main_window, qapp, theme):
+    from PyQt6.QtWidgets import QLabel, QLineEdit
+
+    win = main_window
+    win.setFixedSize(960, 690)
+    win._toggle_theme(theme)
+    win.show()
+    for lang in ("ru", "en"):
+        win.lang = lang
+        win._apply_language()
+        for index in range(5):
+            win.tabs.setCurrentIndex(index)
+            qapp.processEvents()
+            page = win.tabs.currentWidget()
+            if theme == "dark":
+                for label in page.findChildren(QLabel):
+                    effect = label.graphicsEffect()
+                    assert not (label.isVisible() and effect and effect.isEnabled())
+            if index == 3:
+                edits = page.findChildren(QLineEdit, "gamesInput")
+                assert len(edits) == 2
+                for field in edits:
+                    assert field.height() >= field.fontMetrics().height()
+                    assert field.mapTo(page, field.rect().bottomLeft()).y() < (
+                        win.games_note.mapTo(page, win.games_note.rect().topLeft()).y()
+                    )
+            if index == 4:
+                for button in (win.btn_tg_open, win.btn_tg_rotate, win.btn_tg_copy):
+                    assert button.fontMetrics().horizontalAdvance(button.text()) <= button.width()
+
+
+def test_appearance_selection(main_window, qtbot):
+    from PyQt6.QtCore import Qt
+
+    win = main_window
+    win.show()
+    win.tabs.setCurrentIndex(1)
+    for theme in ("light", "purple", "dark"):
+        for lang in ("ru", "en"):
+            for group, key in ((win.btn_theme_select, theme), (win.btn_lang, lang)):
+                button = group.buttons[key]
+                qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+                qtbot.keyClick(button, Qt.Key.Key_Space)
+                assert button.accessibleName() and button.toolTip()
+                assert [k for k, b in group.buttons.items() if b.isChecked()] == [key]
+            assert (win.current_theme, win.lang) == (theme, lang)
+            assert (win.config.theme, win.config.language) == (theme, lang)
+
+
+def test_filter_conflict_retries_only_on_autostart(main_window, monkeypatch):
+    from unittest.mock import Mock
+    from ui import window_engine
+
+    win = main_window
+    win.config.autostart_strategy = True
+    key = win.strategy_combo.currentData()
+    pending = []
+    popup = Mock()
+    monkeypatch.setattr(window_engine, "StyledPopup", popup)
+    monkeypatch.setattr(window_engine, "QTimer", Mock(singleShot=lambda ms, cb: pending.append(cb)))
+    monkeypatch.setattr(win, "_refresh_status", lambda: None)
+    monkeypatch.setattr(win, "_require_installed", lambda: True)
+    monkeypatch.setattr(win, "_warn_service_conflict", lambda: True)
+    monkeypatch.setattr(win.runner, "start", Mock())
+    win.config.tg_proxy_autostart_with_zapret = False
+    conflict = "A copy of winws2 is already running with the same filter"
+    win._start_with_filter_retry(key)
+    for _ in range(2):
+        win._on_engine_exited(1, conflict)
+        pending.pop()()
+    win._on_engine_exited(1, conflict)
+    assert not pending and win.runner.start.call_count == 3
+    popup.assert_called_once()
+    win._start_with_filter_retry(key)
+    win._on_engine_exited(1, conflict)
+    win.stop_engine()
+    pending.pop()()
+    assert win.runner.start.call_count == 4

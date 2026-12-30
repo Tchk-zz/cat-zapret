@@ -48,7 +48,7 @@ class GamesTabMixin:
         # Make the two domain/service columns a bit longer horizontally without
         # changing the order or vertical rhythm of the elements.
         card_lay.setContentsMargins(21, 22, 21, 18)
-        card_lay.setSpacing(0)
+        card_lay.setSpacing(10)
 
         columns = QHBoxLayout()
         columns.setContentsMargins(0, 0, 0, 0)
@@ -85,7 +85,8 @@ class GamesTabMixin:
         card_lay.addSpacing(4)
         card_lay.addWidget(self._build_game_filter_group())
         lay.addWidget(card, 1)
-        return w
+        from .detail_pages import scroll_page
+        return scroll_page(w)
 
     def _build_game_filter_group(self):
         box = QGroupBox("Игровой фильтр (эксперимент)")

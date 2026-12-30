@@ -10,22 +10,22 @@ every later theme switch.
 """
 from __future__ import annotations
 
-from PyQt6.QtCore import QPoint, QSize
+from PyQt6.QtCore import QSize
 from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import QGraphicsDropShadowEffect
 
 from .effects import apply_effect
 from .paths import asset_path
 from .theme import DARK_QSS, WIN11_DARK_QSS, WIN11_LIGHT_QSS
-from .themes_catalog import THEMES, get_theme, get_theme_qss
+from .themes_catalog import get_theme, get_theme_qss
 
 
 class ThemeApplyMixin:
-    """Theme menu + full theme application. Mixed into ``MainWindow``."""
+    """Appearance selection and theme application. Mixed into ``MainWindow``."""
 
     def _toggle_theme(self, theme_id: str, checked: bool = True) -> None:
         """Apply a theme by id. ``checked`` is kept for backwards-compat
-        with the old checkbox wiring — the dropdown menu always passes True."""
+        with the old checkbox wiring."""
         if not checked:
             return
         theme_id = get_theme(theme_id).id
@@ -33,35 +33,14 @@ class ThemeApplyMixin:
         self.config.theme = theme_id
         self.config.save()
         self._apply_theme()
-        # Update the theme-selector button label so it shows the new theme.
-        if hasattr(self, "btn_theme_select"):
-            self.btn_theme_select.setText(self._current_theme_display_name())
 
-    def _current_theme_display_name(self) -> str:
-        """Display name of the current theme, localized."""
-        t = get_theme(self.current_theme)
-        return self._t(t.name_ru) if self.lang == "en" else t.name_ru
+    def _select_theme(self, key):
+        if key != self.current_theme:
+            self._toggle_theme(key)
 
-    def _show_theme_menu(self) -> None:
-        """Open a dropdown menu listing all available themes. Selecting one
-        applies it immediately."""
-        from PyQt6.QtWidgets import QMenu
-        menu = QMenu(self)
-        # Use the system font for the menu (the app-wide font is the bundled
-        # display font which is too "branded" for a context menu).
-        try:
-            from PyQt6.QtGui import QFontDatabase
-            menu.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont))
-        except Exception:
-            pass
-        for t in THEMES:
-            act = menu.addAction(t.name_ru if self.lang != "en" else t.name_en)
-            act.setCheckable(True)
-            act.setChecked(t.id == self.current_theme)
-            act.triggered.connect(lambda _checked=False, tid=t.id: self._toggle_theme(tid))
-        # Show below the button.
-        btn = self.btn_theme_select
-        menu.exec(btn.mapToGlobal(btn.rect().bottomLeft() + QPoint(0, 4)))
+    def _sync_appearance(self):
+        self.btn_theme_select.sync(self.current_theme, self.lang, self.current_theme)
+        self.btn_lang.sync(self.lang, self.lang, self.current_theme)
 
     def _apply_theme(self) -> None:
         """Apply stylesheet, background, shadows and icons for the preset."""
@@ -77,6 +56,10 @@ class ThemeApplyMixin:
             "WIN11_LIGHT": WIN11_LIGHT_QSS,
         }
         full_qss = get_theme_qss(theme_id, base_qss)
+        if not is_dark_preset:
+            full_qss += "QPushButton#navBtn {padding: 12px 6px; font-size: 15px;}"
+        if not is_neutral:
+            full_qss += "QFrame#navPanel, QFrame#gamesCard, QFrame#runBox {background: rgba(16,8,56,0.84);}"
         self.setStyleSheet(full_qss)
         # Also skip the two detail pages when cycling sections with Ctrl+Tab.
         for index in (2, 4):
@@ -184,9 +167,12 @@ class ThemeApplyMixin:
             title = getattr(self, attr + "_deco_title", None)
             subtitle = getattr(self, attr + "_deco_sub", None)
             if title is not None:
+                title.setProperty("homeStyle", action_title_style)
                 title.setStyleSheet(action_title_style)
             if subtitle is not None:
+                subtitle.setProperty("homeStyle", action_sub_style)
                 subtitle.setStyleSheet(action_sub_style)
+        self._fit_home_cards()
         if hasattr(self, "home_auto_panel"):
             panel = self.home_auto_panel
             if hasattr(panel, "title"):
@@ -194,6 +180,9 @@ class ThemeApplyMixin:
                     f"color: {home_text}; background: transparent; font-size: 20px; font-weight: 800;"
                 )
             if hasattr(panel, "percent"):
+                effect = panel.percent.graphicsEffect()
+                if effect is not None:
+                    effect.setEnabled(not is_dark_preset)
                 panel.percent.setStyleSheet(
                     f"color: {home_text}; background: transparent; font-size: 27px; font-weight: 800;"
                 )
@@ -212,6 +201,8 @@ class ThemeApplyMixin:
                     running_hue=135,
                     stopped_hue=-1,
                 )
+            elif is_light_preset:
+                self.btn_toggle.set_theme_colors("#087849", "#b21c42", 145, -1)
             else:
                 self.btn_toggle.set_theme_colors()  # Reset to defaults
         # --- Background ---
@@ -271,10 +262,7 @@ class ThemeApplyMixin:
             deco_icon = getattr(self, attr + "_deco_icon", None)
             if deco_icon is not None:
                 deco_icon.setVisible(action_deco_active)
-        # Update the theme-selector button label (in case it was created
-        # before the theme was applied — e.g. on first launch).
-        if hasattr(self, "btn_theme_select"):
-            self.btn_theme_select.setText(self._current_theme_display_name())
+        self._sync_appearance()
         if hasattr(self, "_settings_pages"):
             self._place_settings_controls(is_dark_preset)
         self._set_power_state(self.runner.is_running() if hasattr(self, "runner") else False)

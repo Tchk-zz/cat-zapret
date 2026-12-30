@@ -6,7 +6,7 @@ attribute they use lives there as before.
 """
 from __future__ import annotations
 
-import sys
+from app.telegram_client import open_proxy_link
 
 from PyQt6.QtCore import (
     Qt, QTimer,
@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
 )
 
 from app import tg_proxy
-from .detail_pages import TelegramDetails
+from .detail_pages import TelegramDetails, scroll_page
 from .widgets_custom import (  # noqa: E402
     StyledPopup,
 )
@@ -145,19 +145,20 @@ class TelegramTabMixin:
         card_lay.addWidget(link_block_widget)
 
         # --- Action buttons row ---
-        btn_row = QHBoxLayout()
+        btn_row = QGridLayout()
         btn_row.setSpacing(8)
         self.btn_tg_copy = QPushButton(self._t("Скопировать ссылку"))
         self.btn_tg_copy.setObjectName("secondaryBtn")
         self.btn_tg_copy.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_tg_copy.clicked.connect(self.tg_copy_link)
-        btn_row.addWidget(self.btn_tg_copy)
+        btn_row.addWidget(self.btn_tg_copy, 0, 0)
         self.btn_tg_open = QPushButton(self._t("Открыть в Telegram"))
         self.btn_tg_open.setObjectName("secondaryBtn")
         self.btn_tg_open.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_tg_open.clicked.connect(self.tg_open_in_telegram)
-        btn_row.addWidget(self.btn_tg_open)
-        btn_row.addStretch(1)
+        btn_row.addWidget(self.btn_tg_open, 0, 1)
+        btn_row.setColumnStretch(0, 1)
+        btn_row.setColumnStretch(1, 1)
         self.btn_tg_rotate = QPushButton(self._t("Сгенерировать новый secret"))
         self.btn_tg_rotate.setObjectName("secondaryBtn")
         self.btn_tg_rotate.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -168,13 +169,13 @@ class TelegramTabMixin:
             "перезапустится автоматически."
         )
         self.btn_tg_rotate.clicked.connect(self.tg_rotate_secret)
-        btn_row.addWidget(self.btn_tg_rotate)
+        btn_row.addWidget(self.btn_tg_rotate, 1, 0)
         self.btn_tg_update = QPushButton(self._t("Обновить прокси"))
         self.btn_tg_update.setObjectName("secondaryBtn")
         self.btn_tg_update.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_tg_update.setToolTip(self._t("Прокси обновляется вместе с Cat Zapret."))
         self.btn_tg_update.clicked.connect(self.tg_force_update)
-        btn_row.addWidget(self.btn_tg_update)
+        btn_row.addWidget(self.btn_tg_update, 1, 1)
         card_lay.addLayout(btn_row)
 
         lay.addWidget(card, 1)
@@ -251,11 +252,11 @@ class TelegramTabMixin:
         adv_lay.addWidget(self.tg_cfworker_edit)
         lay.addWidget(adv_card)
 
-        self._tg_classic = w
+        self._tg_classic = scroll_page(w)
         self._tg_details = TelegramDetails(self.tabs)
         self.btn_tg_back = self._tg_details.back
         self._tg_pages = QStackedWidget()
-        self._tg_pages.addWidget(w)
+        self._tg_pages.addWidget(self._tg_classic)
         self._tg_pages.addWidget(self._tg_details)
         self._tg_secret_style = self.tg_secret_value.styleSheet()
         self._tg_rotate_tip = self.btn_tg_rotate.toolTip()
@@ -270,10 +271,10 @@ class TelegramTabMixin:
             for i, value in enumerate((self.tg_srv_value, self.tg_port_value, self.tg_secret_value)):
                 info_grid.addWidget(value, i, 1)
             link_block.addWidget(self.tg_link_field)
-            btn_row.insertWidget(0, self.btn_tg_copy)
-            btn_row.insertWidget(1, self.btn_tg_open)
-            btn_row.addWidget(self.btn_tg_rotate)
-            btn_row.addWidget(self.btn_tg_update)
+            btn_row.addWidget(self.btn_tg_copy, 0, 0)
+            btn_row.addWidget(self.btn_tg_open, 0, 1)
+            btn_row.addWidget(self.btn_tg_rotate, 1, 0)
+            btn_row.addWidget(self.btn_tg_update, 1, 1)
             lay.insertWidget(4, self.cb_tg_autostart)
             adv_lay.insertWidget(2, self.tg_dc_edit)
             adv_lay.addWidget(self.tg_cfproxy_edit)
@@ -610,13 +611,7 @@ class TelegramTabMixin:
             ).exec()
             return
         try:
-            # On Windows this hands the URL to the OS default handler for tg://
-            import os
-            if sys.platform.startswith("win"):
-                os.startfile(link)  # type: ignore[attr-defined]
-            else:
-                import subprocess as _sp
-                _sp.Popen(["xdg-open", link])
+            open_proxy_link(link)
         except OSError:
             StyledPopup(
                 "Telegram",

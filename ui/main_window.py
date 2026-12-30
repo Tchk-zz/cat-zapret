@@ -277,15 +277,18 @@ class MainWindow(
         return tr_text(self.lang, text)
 
     def _toggle_language(self) -> None:
-        self.lang = "en" if self.lang == "ru" else "ru"
+        self._select_language("en" if self.lang == "ru" else "ru")
+
+    def _select_language(self, key):
+        if self.lang == key:
+            return
+        self.lang = key
         self.config.language = self.lang
         self.config.save()
         self._apply_language()
 
     def _translate_widget_tree(self) -> None:
         for widget in self.findChildren((QLabel, QPushButton, QCheckBox, QGroupBox)):
-            if widget is getattr(self, "btn_lang", None):
-                continue
             try:
                 widget.setText(self._t(widget.text()))
             except Exception:
@@ -305,9 +308,7 @@ class MainWindow(
 
     def _apply_language(self) -> None:
         self.btn_home_strategy.setAccessibleName(self._t("Стратегия"))
-        if hasattr(self, "btn_lang"):
-            self.btn_lang.setText("EN" if self.lang == "ru" else "RU")
-            self.btn_lang.setToolTip("Сменить язык" if self.lang == "ru" else "Switch language")
+        self._sync_appearance()
         if hasattr(self, "_top_nav"):
             games_nav = self._t("Игры и сервисы")
             if self.lang == "en":
@@ -317,6 +318,7 @@ class MainWindow(
                 self._t("Стратегия"), games_nav, self._t("Telegram"),
             ])
         self._translate_widget_tree()
+        self._refresh_home_cards()
         self._settings_dark_page.versions.set_captions(
             self._t("Версии"), (self._t("Приложение"), "Zapret", self._t("Telegram-прокси"))
         )
@@ -525,6 +527,7 @@ class MainWindow(
         legacy = engine.name != LUA_ENGINE
         if hasattr(self, "roblox_combine_checkbox"):
             self.roblox_combine_checkbox.setEnabled(legacy)
+            self.roblox_combine_checkbox.setText("Roblox" if legacy else "Roblox · Zapret 1.x")
             if not legacy:
                 self.roblox_combine_checkbox.setToolTip(
                     "Отдельный профиль Roblox для Zapret 1.x несовместим с winws2."

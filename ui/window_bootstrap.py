@@ -66,7 +66,7 @@ class BootstrapMixin:
             self.strategy_combo.setCurrentIndex(idx)
         self._log(f"[auto] auto-starting bypass: {strat.name}")
         try:
-            self.start_engine()
+            self._start_with_filter_retry(key)
         except Exception as exc:  # noqa: BLE001
             self._log(f"[auto] auto-start failed: {exc}")
 

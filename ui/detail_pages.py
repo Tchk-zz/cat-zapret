@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .effects import apply_effect
+from PyQt6.QtWidgets import QLayout
 from .widgets_settings import _SettingsPanel
 
 
@@ -47,6 +48,19 @@ def _panel(title):
     heading.setObjectName("detailSection")
     layout.addWidget(heading)
     return panel, layout
+
+
+def scroll_page(content):
+    """Preserve control heights when the available viewport shrinks."""
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    area.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+    area.viewport().setAutoFillBackground(False)
+    content.layout().setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+    area.setWidget(content)
+    content.setAutoFillBackground(False)
+    return area
 
 
 class TelegramDetails(QScrollArea):

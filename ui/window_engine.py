@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from subprocess import SubprocessError
 
-from PyQt6.QtCore import QPropertyAnimation, QThread
+from PyQt6.QtCore import QPropertyAnimation, QThread, QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QMessageBox
 
@@ -87,7 +87,15 @@ class EngineControlMixin:
         QMessageBox.warning(self, self._msg_title("Служба zapret"), self._t("Служба ещё не остановлена."))
         return False
 
-    def start_engine(self) -> None:
+    def _start_with_filter_retry(self, key, attempt=0):
+        if (self._shutdown_requested or self.runner.is_running() or self._auto_thread
+                or self._update_thread or not self.config.autostart_strategy
+                or self.strategy_combo.currentData() != key):
+            return
+        self.start_engine(startup=(key, attempt))
+
+    def start_engine(self, *, startup=None) -> None:
+        self._startup_attempt = None
         if self._shutdown_requested or self._update_thread or self._auto_thread:
             return
         strat = self._current_strategy()
@@ -112,10 +120,12 @@ class EngineControlMixin:
         self._user_stop = False
         self._suppress_next_engine_exit_popup = False
         try:
+            self._startup_attempt = startup
             self.runner.start(strat)
             self.config.selected_strategy = strat.key
             self.config.save()
         except Exception as exc:  # noqa: BLE001
+            self._startup_attempt = None
             StyledPopup(
                 "Ошибка запуска",
                 "Не удалось запустить zapret.\n\n" + str(exc),
@@ -133,6 +143,7 @@ class EngineControlMixin:
         self._refresh_status()
 
     def stop_engine(self) -> None:
+        self._startup_attempt = None
         self._user_stop = True
         self.runner.stop()
         self._refresh_status()
@@ -150,6 +161,28 @@ class EngineControlMixin:
         if self._suppress_next_engine_exit_popup:
             self._suppress_next_engine_exit_popup = False
             self._log("[winws] позднее завершение после автоподбора скрыто")
+            return
+        startup = getattr(self, "_startup_attempt", None)
+        self._startup_attempt = None
+        if code == 1 and "already running with the same filter" in tail.lower():
+            if startup and startup[1] < 2:
+                key, attempt = startup
+                delay = (1500, 4000)[attempt]
+                self._log(f"[auto] winws2 filter busy, retry {attempt + 1}/2 in {delay} ms")
+                self._startup_attempt = startup
+
+                def retry():
+                    if self._startup_attempt is startup:
+                        self._startup_attempt = None
+                        self._start_with_filter_retry(key, attempt + 1)
+
+                QTimer.singleShot(delay, retry)
+                return
+            message = ("Another winws2 instance is using the same filter. "
+                       "Close the other Zapret instance and try again." if self.lang == "en" else
+                       "Другой экземпляр winws2 использует тот же фильтр. "
+                       "Закройте другую копию Zapret и повторите запуск.")
+            StyledPopup("Zapret", message, self, error_style=True).exec()
             return
         hints = (
             "\u0412\u043e\u0437\u043c\u043e\u0436\u043d\u044b\u0435 \u043f\u0440\u0438\u0447\u0438\u043d\u044b:\n"

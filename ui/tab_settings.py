@@ -9,7 +9,7 @@ from PyQt6.QtGui import (
     QColor, QPixmap,
 )
 from PyQt6.QtWidgets import (
-    QCheckBox, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QSizePolicy, QCheckBox, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -53,17 +53,6 @@ class SettingsTabMixin:
         self.dir_edit = QLineEdit(str(self.zapret_dir))
         self.dir_edit.setReadOnly(True)
         self.dir_edit.hide()
-
-        lang_row = QHBoxLayout()
-        lang_row.setContentsMargins(0, 0, 0, 0)
-        lang_row.addStretch(1)
-        self.btn_lang = QPushButton()
-        self.btn_lang.setObjectName("settingsLangBtn")
-        self.btn_lang.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_lang.clicked.connect(self._toggle_language)
-        lang_row.addWidget(self.btn_lang)
-        self._settings_legacy_language = lang_row
-        card_lay.addLayout(lang_row)
 
         settings_rows_layout = QVBoxLayout()
         settings_rows_layout.setContentsMargins(0, 0, 0, 0)
@@ -144,30 +133,18 @@ class SettingsTabMixin:
         self.cb_auto_lists.toggled.connect(self._toggle_auto_update_lists)
         add_setting_row(self.cb_auto_lists)
 
-        theme_title = QLabel("\u0422\u0415\u041c\u042b:")
-        theme_title.setObjectName("settingsThemeTitle")
-        theme_title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        card_lay.addWidget(theme_title)
-
-        # Theme selector: a single button that opens a dropdown menu listing
-        # the three built-in themes. Replaces the old
-        # 3-checkbox row.
-        theme_row = QHBoxLayout()
-        theme_row.setContentsMargins(0, 0, 0, 0)
-        theme_row.setSpacing(8)
-        theme_row.addStretch(1)
-        self.btn_theme_select = QPushButton(self._current_theme_display_name())
-        self.btn_theme_select.setObjectName("secondaryBtn")
-        self.btn_theme_select.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_theme_select.setToolTip(
-            "Нажмите, чтобы выбрать тему оформления.\n"
-            "Фиолетовая, светлая и тёмная темы."
-        )
-        self.btn_theme_select.clicked.connect(self._show_theme_menu)
-        theme_row.addWidget(self.btn_theme_select)
-        theme_row.addStretch(1)
-        self._settings_legacy_theme = theme_row
-        card_lay.addLayout(theme_row)
+        from .appearance import Choices
+        self.btn_theme_select = Choices(("purple", "light", "dark"), self._select_theme)
+        self.btn_lang = Choices(("ru", "en"), self._select_language)
+        options = QHBoxLayout()
+        options.addStretch()
+        self._settings_legacy_theme = self._add_dark_option(options, "Тема")
+        self._settings_legacy_theme.addWidget(self.btn_theme_select)
+        options.addSpacing(24)
+        self._settings_legacy_language = self._add_dark_option(options, "Язык")
+        self._settings_legacy_language.addWidget(self.btn_lang)
+        options.addStretch()
+        card_lay.addLayout(options)
 
         card_lay.addSpacing(8)
         settings_updates_layout = QVBoxLayout()
@@ -256,11 +233,14 @@ class SettingsTabMixin:
 
         appearance = add_panel("Оформление")
         options = QHBoxLayout()
-        options.setSpacing(32)
+        options.setSpacing(18)
+        options.addStretch()
         appearance.addSpacing(12)
         appearance.addLayout(options)
         self._settings_dark_theme = self._add_dark_option(options, "Тема")
+        options.addSpacing(24)
         self._settings_dark_language = self._add_dark_option(options, "Язык")
+        options.addStretch()
 
         self._settings_dark_tools = add_panel("Сетевые инструменты")
         description = QLabel("Управление записями доменов в системном файле HOSTS.")
@@ -282,12 +262,12 @@ class SettingsTabMixin:
     @staticmethod
     def _add_dark_option(parent: QHBoxLayout, label: str) -> QHBoxLayout:
         row = QHBoxLayout()
-        row.setSpacing(12)
+        row.setSpacing(6)
         title = QLabel(label)
         title.setObjectName("darkSettingsOption")
+        title.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         row.addWidget(title)
-        row.addStretch()
-        parent.addLayout(row, 1)
+        parent.addLayout(row)
         return row
 
     def _place_settings_controls(self, dark: bool) -> None:
@@ -321,10 +301,10 @@ class SettingsTabMixin:
                      self.btn_lang, self.btn_hosts_dialog)
         else:
             self._settings_legacy_language.addWidget(self.btn_lang)
-            self._settings_legacy_theme.insertWidget(1, self.btn_theme_select)
+            self._settings_legacy_theme.addWidget(self.btn_theme_select)
             for widget in (*update_buttons, self.btn_hosts_dialog):
                 self.settings_updates_layout.addWidget(widget)
-            order = (self.btn_lang, *checks, self.btn_theme_select, *update_buttons, self.btn_hosts_dialog)
+            order = (*checks, self.btn_theme_select, self.btn_lang, *update_buttons, self.btn_hosts_dialog)
         self._settings_pages.setCurrentWidget(page)
         if dark:
             page.update_columns()

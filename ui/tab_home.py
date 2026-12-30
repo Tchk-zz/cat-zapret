@@ -629,7 +629,7 @@ class HomeTabMixin:
         self._set_action_deco(True)
         # The game begins at the same vertical level as Telegram Proxy.
         self.home_right_top_spacer = QWidget()
-        self.home_right_top_spacer.setFixedHeight(100)
+        self.home_right_top_spacer.setFixedHeight(max(0, min(100, self.height() - 795)))
         right.addWidget(self.home_right_top_spacer)
         if hasattr(self, "home_auto_stack"):
             right.addWidget(self.home_auto_stack, 0)
@@ -657,20 +657,48 @@ class HomeTabMixin:
         root.addLayout(right, 1)
         self._refresh_home_cards()
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_home_cards()
+
+    def _fit_home_cards(self):
+        if not hasattr(self, "home_right_top_spacer"):
+            return
+        self.home_right_top_spacer.setFixedHeight(max(0, min(100, self.height() - 795)))
+        small = self.height() < 790
+        layout = self.home_tg_card.layout()
+        layout.setContentsMargins(*( (22, 14, 22, 14) if small else (32, 23, 32, 26) ))
+        layout.setSpacing(8 if small else 16)
+        layout.itemAt(1).layout().setVerticalSpacing(6 if small else 20)
+        narrow = self.width() < 1110
+        for button in (self.btn_auto, self.btn_check):
+            button.layout().setContentsMargins(*( (10, 8, 10, 8) if narrow else (18, 12, 16, 12) ))
+            button.layout().setSpacing(8 if narrow else 14)
+        for icon in (self.btn_auto_deco_icon, self.btn_check_deco_icon):
+            side = 40 if narrow else 60
+            icon.setFixedSize(side, side)
+        for label, size in ((self.btn_auto_deco_title, 16), (self.btn_check_deco_title, 16),
+                            (self.btn_auto_deco_sub, 12), (self.btn_check_deco_sub, 12)):
+            base = label.property("homeStyle")
+            if base:
+                label.setStyleSheet(base + (f" font-size: {size}px;" if narrow else ""))
+
     def _refresh_home_cards(self) -> None:
         if not hasattr(self, "home_tg_srv"):
             return
         if hasattr(self, "tg_srv_value"):
             self.home_tg_srv.setText(self.tg_srv_value.text())
             self.home_tg_port.setText(self.tg_port_value.text())
+        self.btn_home_tg_open.setText(self._t("Открыть Telegram"))
+        self.btn_home_tg_more.setText(self._t("Подробности  >>"))
         self.home_tg_secret.setText(self._t("скрыт"))
         running = self.tg_runner.is_ready()
         if running:
             self.home_tg_status_dot.setStyleSheet("color: #37c871; font-size: 14px; background: transparent;")
-            self.home_tg_status_label.setText("\u0437\u0430\u043f\u0443\u0449\u0435\u043d")
+            self.home_tg_status_label.setText(self._t("запущен"))
         else:
             self.home_tg_status_dot.setStyleSheet("color: #ff5c6c; font-size: 14px; background: transparent;")
-            self.home_tg_status_label.setText("\u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d")
+            self.home_tg_status_label.setText(self._t("выключен"))
         if hasattr(self, "home_zap_status_dot"):
             zap_running = False
             zap_name = "\u2014"
@@ -681,10 +709,10 @@ class HomeTabMixin:
                     zap_name = strat.name
             except Exception:
                 zap_running = False
-            self.home_zap_strategy.setText("\u0421\u0442\u0440\u0430\u0442\u0435\u0433\u0438\u044f: " + zap_name)
+            self.home_zap_strategy.setText(self._t("Стратегия:") + " " + zap_name)
             if zap_running:
                 self.home_zap_status_dot.setStyleSheet("color: #37c871; font-size: 14px; background: transparent;")
-                self.home_zap_status_label.setText("\u0437\u0430\u043f\u0443\u0449\u0435\u043d")
+                self.home_zap_status_label.setText(self._t("запущен"))
             else:
                 self.home_zap_status_dot.setStyleSheet("color: #ff5c6c; font-size: 14px; background: transparent;")
-                self.home_zap_status_label.setText("\u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d")
+                self.home_zap_status_label.setText(self._t("выключен"))
