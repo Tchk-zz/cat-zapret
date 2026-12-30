@@ -22,9 +22,9 @@ class TgProxyLogicTests(unittest.TestCase):
     def test_tg_proxy_link_format(self):
         """The tg://proxy URL must contain host, port and secret."""
         from app.tg_proxy import TGProxyConfig, proxy_link
-        cfg = TGProxyConfig(host="127.0.0.1", port=1443, secret="abc123")
+        cfg = TGProxyConfig(host="127.0.0.1", port=1443, secret="dd" + "12" * 15)
         link = proxy_link(cfg)
-        self.assertEqual(link, "tg://proxy?server=127.0.0.1&port=1443&secret=abc123")
+        self.assertEqual(link, "tg://proxy?server=127.0.0.1&port=1443&secret=dddd" + "12" * 15)
 
     def test_tg_proxy_link_empty_when_no_secret(self):
         from app.tg_proxy import TGProxyConfig, proxy_link
@@ -128,6 +128,48 @@ class TgProxyLogicTests(unittest.TestCase):
             import time as _t
             _t.sleep(0.2)
             self.assertFalse(r.is_running())
+
+    def test_failed_start_does_not_block_gui_exit(self):
+        import threading
+        from unittest.mock import AsyncMock
+        from app import tg_proxy
+        with tempfile.TemporaryDirectory() as td:
+            exited = threading.Event()
+            runner = tg_proxy.TGProxyRunner(Path(td), on_exit=lambda _: exited.set())
+            runner._run_async = AsyncMock(side_effect=OSError("test startup failure"))
+            runner.start()
+            self.assertTrue(exited.wait(3))
+            runner.stop()
+            self.assertTrue(runner.wait_for_stop(2))
+            self.assertTrue(runner.wait_for_stop(0))
+
+    def test_busy_port_relocated_and_persisted(self):
+        import socket
+        import time
+        from app import tg_proxy
+        with tempfile.TemporaryDirectory() as td, socket.socket() as other:
+            root = Path(td)
+            other.bind(("127.0.0.1", 0))
+            other.listen()
+            old = tg_proxy.read_config(root)
+            old.port = other.getsockname()[1]
+            tg_proxy._save_config(root, old)
+            runner = tg_proxy.TGProxyRunner(root)
+            try:
+                runner.start()
+                deadline = time.monotonic() + 5
+                while runner.is_running() and not runner.is_ready() and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertTrue(runner.is_ready())
+                actual = tg_proxy.read_config(root)
+                self.assertNotEqual(actual.port, old.port)
+                self.assertEqual(actual.secret, old.secret)
+                self.assertEqual(actual, runner.current_config())
+                with socket.create_connection((actual.host, actual.port), timeout=1):
+                    pass
+            finally:
+                runner.stop()
+                runner.wait_for_stop()
 
     def test_tg_proxy_runner_stop_is_non_blocking(self):
         """stop() must return almost immediately, NOT block the caller for 5s.
@@ -358,7 +400,7 @@ class TgProxyLogicTests(unittest.TestCase):
                 # Patch engine._run to avoid opening a listening socket here.
                 from app.tg_proxy_engine import tg_ws_proxy as engine
                 old_run = engine._run
-                async def fake_run(stop_event):
+                async def fake_run(stop_event, *, on_port_change):
                     return None
                 engine._run = fake_run
                 proxy_config.ws_keepalive_interval = 30.0

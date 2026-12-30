@@ -227,7 +227,8 @@ class EngineControlMixin:
         if cur == "dark" and hasattr(self, "home_cat") and not auto_cat_active:
             self._set_home_cat_frame("open" if on else "closed")
         if hasattr(self, "sleep_z"):
-            self.sleep_z.set_sleeping(cur == "dark" and not on and not auto_cat_active)
+            closing = getattr(getattr(self, "home_cat", None), "closing", False)
+            self.sleep_z.set_sleeping(cur == "dark" and not on and not auto_cat_active and not closing)
         if cur == "dark":
             # Static glow for the dark home: green when running, red when off.
             if hasattr(self, "_glow_anim"):

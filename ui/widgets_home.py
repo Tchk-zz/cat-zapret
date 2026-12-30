@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import math
-from PyQt6.QtCore import Qt, QEasingCurve, QVariantAnimation, QRectF, QPointF
+from PyQt6.QtCore import Qt, QEasingCurve, QVariantAnimation, QRectF
 from PyQt6.QtGui import (
-    QBrush, QColor, QConicalGradient, QFont, QLinearGradient, QPainter, QPainterPath,
+    QBrush, QColor, QConicalGradient, QLinearGradient, QPainter, QPainterPath,
     QPen,
 )
 from PyQt6.QtWidgets import (
@@ -424,7 +424,7 @@ class _SleepZWidget(QWidget):
         self._anim = QVariantAnimation(self)
         self._anim.setStartValue(0.0)
         self._anim.setEndValue(1.0)
-        self._anim.setDuration(2500)
+        self._anim.setDuration(3400)
         self._anim.setLoopCount(-1)
         self._anim.valueChanged.connect(self._on_phase)
         self.hide()
@@ -452,7 +452,11 @@ class _SleepZWidget(QWidget):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        glyph = QPainterPath()
+        glyph.moveTo(0, -17)
+        glyph.lineTo(15, -17)
+        glyph.lineTo(0, 0)
+        glyph.lineTo(15, 0)
 
         # Three staggered letters travel toward the same destination while
         # gently wandering with different phases/frequencies. The oscillation
@@ -465,7 +469,7 @@ class _SleepZWidget(QWidget):
                 continue
 
             base_x = 10.0 + progress * 76.0
-            base_y = float(self.height()) - 13.0 - progress * 58.0
+            base_y = float(self.height()) - 6.0 - progress * 42.0
             wander_envelope = fade_wave
             vertical_wander = wander_envelope * (
                 4.2 * math.sin(2.0 * math.pi * (2.15 * progress + index * 0.37))
@@ -480,24 +484,20 @@ class _SleepZWidget(QWidget):
             # Keep one fixed vector glyph and scale the painter continuously.
             # Linear growth means the letter increases during its entire path;
             # no font-size quantisation or mid-flight z -> Z replacement occurs.
-            scale = 0.56 + progress * 0.52
-            font = QFont("Segoe UI")
-            font.setPointSizeF(24.0)
-            font.setBold(True)
-            painter.setFont(font)
-            glyph = ("z", "z", "Z")[index]
+            scale = 0.46 + progress * 0.46
 
             painter.save()
             painter.translate(x, y)
+            painter.rotate(-9.0 + 13.0 * math.sin(math.pi * progress))
             painter.scale(scale, scale)
 
-            # Soft blue-white glow, painted as several translucent offsets.
-            glow_alpha = int(72 * opacity)
-            painter.setPen(QColor(145, 185, 255, glow_alpha))
-            for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2), (-1, -1), (1, 1)):
-                painter.drawText(QPointF(dx, dy), glyph)
-
-            painter.setPen(QColor(235, 241, 255, int(245 * opacity)))
-            painter.drawText(QPointF(0.0, 0.0), glyph)
+            for width, color in ((10, QColor(172, 190, 255, 24)),
+                                 (7, QColor(187, 204, 255, 45)),
+                                 (4, QColor(232, 237, 255, 245))):
+                painter.setOpacity(opacity)
+                pen = QPen(color, width)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                painter.strokePath(glyph, pen)
             painter.restore()
         painter.end()

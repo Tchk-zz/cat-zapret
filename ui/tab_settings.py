@@ -225,7 +225,7 @@ class SettingsTabMixin:
         page = _DarkSettingsPage()
         title = QLabel("Настройки")
         title.setObjectName("darkSettingsTitle")
-        page.content_layout.addWidget(title)
+        page.controls_layout.addWidget(title)
 
         def add_panel(name: str) -> QVBoxLayout:
             panel = _SettingsPanel()
@@ -235,7 +235,7 @@ class SettingsTabMixin:
             shadow.setColor(QColor(0, 0, 0, 145))
             apply_effect(panel, shadow)
             layout = QVBoxLayout(panel)
-            layout.setContentsMargins(22, 18, 22, 20)
+            layout.setContentsMargins(22, 16, 22, 18)
             layout.setSpacing(9)
             layout.setAlignment(Qt.AlignmentFlag.AlignTop)
             label = QLabel(name)
@@ -255,39 +255,21 @@ class SettingsTabMixin:
         self._settings_dark_updates.addLayout(self._settings_dark_actions)
 
         appearance = add_panel("Оформление")
-        self._settings_dark_theme = self._add_dark_option(appearance, "Тема")
-        self._settings_dark_language = self._add_dark_option(appearance, "Язык интерфейса")
+        options = QHBoxLayout()
+        options.setSpacing(32)
+        appearance.addSpacing(12)
+        appearance.addLayout(options)
+        self._settings_dark_theme = self._add_dark_option(options, "Тема")
+        self._settings_dark_language = self._add_dark_option(options, "Язык")
 
         self._settings_dark_tools = add_panel("Сетевые инструменты")
         description = QLabel("Управление записями доменов в системном файле HOSTS.")
         description.setObjectName("darkSettingsNote")
         description.setWordWrap(True)
         self._settings_dark_tools.addWidget(description)
-        page.content_layout.addLayout(page.grid)
-        page.content_layout.addWidget(self._build_dark_versions())
-        page.content_layout.addStretch()
+        page.controls_layout.addLayout(page.grid)
         page.update_columns()
         return page
-
-    def _build_dark_versions(self) -> QFrame:
-        bar = QFrame()
-        bar.setObjectName("darkSettingsVersions")
-        columns = QHBoxLayout(bar)
-        columns.setContentsMargins(22, 12, 22, 12)
-        columns.setSpacing(18)
-        self._settings_version_values = []
-        for caption in ("Приложение", "Zapret · Flowseal", "Telegram-прокси"):
-            column = QVBoxLayout()
-            column.setSpacing(4)
-            title = QLabel(caption)
-            title.setObjectName("darkSettingsVersionCaption")
-            value = QLabel("—")
-            value.setObjectName("darkSettingsVersionValue")
-            column.addWidget(title)
-            column.addWidget(value)
-            columns.addLayout(column, 1)
-            self._settings_version_values.append(value)
-        return bar
 
     def _refresh_settings_versions(self) -> None:
         versions = (
@@ -295,18 +277,17 @@ class SettingsTabMixin:
             updater.local_version(self.zapret_dir),
             tg_proxy.local_version(self._tg_data_dir),
         )
-        for label, version in zip(self._settings_version_values, versions):
-            label.setText(version or "—")
+        self._settings_dark_page.versions.set_versions(versions)
 
     @staticmethod
-    def _add_dark_option(parent: QVBoxLayout, label: str) -> QHBoxLayout:
+    def _add_dark_option(parent: QHBoxLayout, label: str) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setSpacing(12)
         title = QLabel(label)
         title.setObjectName("darkSettingsOption")
         row.addWidget(title)
         row.addStretch()
-        parent.addLayout(row)
+        parent.addLayout(row, 1)
         return row
 
     def _place_settings_controls(self, dark: bool) -> None:

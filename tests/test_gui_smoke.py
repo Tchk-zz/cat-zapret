@@ -149,6 +149,244 @@ def main_window(qapp, isolated_env, monkeypatch):
 
 # --- tests ------------------------------------------------------------------
 
+def test_dark_cat_animation_and_theme_restore(main_window):
+    win = main_window
+    win.current_theme = "dark"
+    win._apply_theme()
+    win._set_power_state(False)
+    sleeping = win.home_cat.pixmap().cacheKey()
+    bounds = win.home_cat.geometry()
+    win._set_power_state(True)
+    assert win.home_cat.geometry() == bounds
+    assert win.home_cat.pixmap().cacheKey() != sleeping
+    win._set_dark_auto_panel_active(True)
+    movie = win._search_movie
+    assert movie.state() == movie.MovieState.Running
+    assert movie.jumpToNextFrame()
+    image = win.home_cat.pixmap().toImage()
+    assert image.pixelColor(0, 0).alpha() == 0
+    assert image.pixelColor(image.width() // 2, image.height() // 2).alpha() == 255
+    win._set_dark_auto_panel_active(False)
+    assert movie.state() == movie.MovieState.NotRunning
+    assert win.home_cat.pixmap().cacheKey() == sleeping
+    for theme in ("light", "purple"):
+        win.current_theme = theme
+        win._apply_theme()
+        assert win.home_cat.geometry() == win._classic_cat_geometry
+        assert win.home_cat.pixmap().cacheKey() == win._home_cat_scaled("open", 256, 185).cacheKey()
+
+
+def test_home_cat_follows_cursor_only_when_awake_and_visible(main_window, monkeypatch):
+    from PyQt6.QtCore import QPoint
+    from ui import home_cat
+
+    win = main_window
+    win.show()
+    win.tabs.setCurrentIndex(0)
+    win._toggle_theme("dark")
+    cat = win.home_cat
+    now = 10.0
+    cursor = QPoint(-300, -100)
+
+    class Cursor:
+        @staticmethod
+        def pos():
+            return cat.mapToGlobal(cursor)
+
+    monkeypatch.setattr(home_cat, "QCursor", Cursor)
+    monkeypatch.setattr(home_cat, "monotonic", lambda: now)
+    win._set_power_state(False)
+    assert not cat._timer.isActive()
+    win._set_power_state(True)
+    cat._lids.setCurrentTime(cat._lids.duration())
+    assert cat._timer.isActive()
+    now += .3
+    cat._tick()
+    assert cat._offset.x() < 0 and cat._offset.y() < 0
+    left = cat.grab().toImage()
+    deadline = cat._next_blink
+    win._set_power_state(True)  # periodic status refresh
+    assert cat._next_blink == deadline
+    cursor = QPoint(600, 400)
+    now += .3
+    cat._tick()
+    assert cat._offset.x() > 0 and cat._offset.y() > 0
+    right = cat.grab().toImage()
+    assert left != right
+    now = deadline
+    cat._tick()
+    assert cat._blink == 1 and cat.grab().toImage() != right
+    now += .3
+    cat._tick()
+    assert cat._blink == 0 and cat._next_blink > now
+
+    win.tabs.setCurrentIndex(1)
+    assert not cat._timer.isActive()
+    win.tabs.setCurrentIndex(0)
+    assert cat._timer.isActive()
+    win._set_dark_auto_panel_active(True)
+    assert not cat._timer.isActive()
+    win._set_dark_auto_panel_active(False)
+    win._set_power_state(True)
+    win._set_power_state(False)
+    assert not cat._timer.isActive()
+    for theme in ("light", "purple"):
+        win._toggle_theme(theme)
+        win._set_power_state(True)
+        assert not cat._timer.isActive()
+
+
+def test_dark_home_cat_closes_eyes_before_sleep_and_can_reverse(main_window):
+    win = main_window
+    win.show()
+    win.tabs.setCurrentIndex(0)
+    win._toggle_theme("dark")
+    cat = win.home_cat
+    win._set_power_state(True)
+    cat._lids.setCurrentTime(cat._lids.duration())
+    awake = cat.grab().toImage()
+    win._set_power_state(False)
+    assert cat.closing and not cat._timer.isActive()
+    cat._lids.setCurrentTime(cat._lids.duration() // 2)
+    halfway = cat.grab().toImage()
+    assert halfway != awake and not win.sleep_z._sleeping
+    win._set_power_state(False)
+    assert cat._blink == pytest.approx(.5)
+    win._set_power_state(True)
+    assert cat._blink == pytest.approx(.5)
+    cat._lids.setCurrentTime(cat._lids.duration())
+    assert cat._blink == 0 and cat._timer.isActive()
+    assert not win.sleep_z._sleeping
+    win._set_power_state(False)
+    cat._lids.setCurrentTime(cat._lids.duration())
+    assert not cat.closing and win.sleep_z._sleeping
+    assert cat.grab().toImage() != halfway
+
+
+def test_sleeping_head_moves_without_paws_and_wakes_in_stages(main_window):
+    win = main_window
+    win.show()
+    win.tabs.setCurrentIndex(0)
+    win._toggle_theme("dark")
+    cat = win.home_cat
+    win._set_power_state(False)
+    breath = cat._breath
+    breath.setCurrentTime(0)
+    high = cat.grab().toImage()
+    breath.setCurrentTime(breath.duration() // 2)
+    win._set_power_state(False)
+    low = cat.grab().toImage()
+    y = round(high.height() * .77)
+    assert high != low
+    assert high.copy(0, y, high.width(), high.height()-y) == low.copy(0, y, low.width(), low.height()-y)
+    win._set_power_state(True)
+    assert not win.sleep_z._sleeping and not cat._timer.isActive()
+    assert cat.grab().toImage() == low
+    for phase, expected in ((.34, .32), (.44, 1), (.46, 1), (.67, .06), (.76, 1), (.79, 1), (1, 0)):
+        cat._lids.setCurrentTime(round(cat._lids.duration() * phase))
+        win._set_power_state(True)
+        assert cat._blink == pytest.approx(expected, abs=.001)
+    assert cat._timer.isActive() and cat._drop == 0
+    win._set_power_state(False)
+    cat._lids.setCurrentTime(cat._lids.duration())
+    win.tabs.setCurrentIndex(1)
+    assert breath.state() == breath.State.Stopped
+    win.tabs.setCurrentIndex(0)
+    assert breath.state() == breath.State.Running
+    win._set_dark_auto_panel_active(True)
+    assert breath.state() == breath.State.Stopped
+
+
+@pytest.mark.parametrize("left", [True, False])
+def test_sleeping_ear_flick_is_local_and_settles_on_wake(main_window, left):
+    win = main_window
+    win.show()
+    win.tabs.setCurrentIndex(0)
+    win._toggle_theme("dark")
+    win._set_power_state(False)
+    cat = win.home_cat
+    breath = cat._breath
+    breath.setCurrentTime(1000)
+    still = cat.grab().toImage()
+    cat._left_ear = left
+    cat._next_twitch = breath.duration() + 910
+    breath.setCurrentTime(breath.duration() + 910)
+    breath.setCurrentTime(breath.duration() + 1000)
+    moved = cat.grab().toImage()
+    w, h = still.width(), still.height()
+    x = w // 2 if left else 0
+    assert still != moved and cat._ear == 1
+    assert still.copy(x, 0, w // 2, h) == moved.copy(x, 0, w // 2, h)
+    assert still.copy(0, h // 4, w, h // 2) == moved.copy(0, h // 4, w, h // 2)
+    win._set_power_state(True)
+    assert cat.grab().toImage() == moved
+    cat._lids.setCurrentTime(200)
+    assert cat._ear == 0 and breath.state() == breath.State.Stopped
+
+
+def test_dark_detail_pages_and_shared_proxy_fields(main_window, qapp):
+    win = main_window
+    win.setFixedSize(1240, 900)
+    win.show()
+    win._toggle_theme("dark")
+    for link, back, index in ((win.btn_home_tg_more, win.btn_tg_back, 4),
+                              (win.btn_home_strategy, win.btn_strategy_back, 2)):
+        link.click()
+        qapp.processEvents()
+        assert win.tabs.currentIndex() == index and back.isVisible()
+        back.click()
+        assert win.tabs.currentIndex() == 0
+    win.btn_home_tg_more.click()
+    page = win._tg_details
+    win.tg_cfworker_edit.setText("worker.example")
+    for theme in ("light", "dark", "purple", "dark"):
+        win._toggle_theme(theme)
+        win.tabs.setCurrentIndex(4)
+        qapp.processEvents()
+        assert win.btn_tg_back.isVisible() == (theme == "dark")
+        for field in (win.btn_tg_toggle, win.cb_tg_autostart, win.btn_tg_open, win.btn_tg_copy,
+                      win.btn_tg_rotate, win.btn_tg_update, win.tg_link_field, win.tg_secret_value,
+                      win.tg_dc_edit, win.tg_cfproxy_edit, win.tg_cfworker_edit):
+            assert field.isVisible()
+            assert page.isAncestorOf(field) == (theme == "dark")
+        assert win.tg_cfworker_edit.text() == "worker.example"
+    for lang in ("en", "ru"):
+        win.lang = lang
+        win._apply_language()
+        assert win.btn_tg_back.text() == ("Back" if lang == "en" else "Назад")
+        for size in ((1240, 900), (960, 690)):
+            win.setFixedSize(*size)
+            qapp.processEvents()
+            qapp.processEvents()  # Scroll area relayout after the column count changes.
+            assert page.horizontalScrollBar().maximum() == 0
+            assert not win.btn_tg_open.geometry().intersects(win.btn_tg_copy.geometry())
+
+
+def test_dark_home_links_and_navigation(main_window):
+    win = main_window
+    win.current_theme = "dark"
+    win._apply_theme()
+    buttons = win._top_nav._buttons
+    visible = [button for button in buttons if not button.isHidden()]
+    assert visible == [buttons[0], buttons[1], buttons[3]]
+    assert all(button.icon().isNull() for button in visible)
+    assert len({button.width() for button in visible}) == 1
+    for link, index in ((win.btn_home_strategy, 2), (win.btn_home_tg_more, 4)):
+        link.click()
+        assert win.tabs.currentWidget() is win.tabs.widget(index)
+        assert buttons[0].isChecked()
+        buttons[0].click()
+        assert win.tabs.currentIndex() == 0
+    buttons[3].click()
+    assert win.tabs.currentIndex() == 3
+    for theme in ("light", "purple"):
+        win.current_theme = theme
+        win._apply_theme()
+        assert win.btn_home_strategy.isHidden()
+        assert all(not button.isHidden() for button in buttons)
+        assert all(win.tabs.isTabVisible(i) for i in range(win.tabs.count()))
+
+
 def test_main_window_constructs(main_window):
     """MainWindow must construct without raising. This catches import
     errors, typos in objectNames referenced from QSS, and broken
@@ -218,6 +456,26 @@ def test_theme_persists_after_window_rebuild(main_window, isolated_env):
     assert AppConfig.load().theme == "dark"
     main_window._toggle_theme("mist")
     assert AppConfig.load().theme == "purple"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows tg:// handler")
+def test_tg_open_waits_for_bound_port(main_window, monkeypatch):
+    import os
+    from app import tg_proxy
+    win = main_window
+    started, opened = [], []
+    monkeypatch.setattr(win, "_tg_start_safe", lambda: started.append(True))
+    monkeypatch.setattr(os, "startfile", opened.append)
+    win.tg_open_in_telegram()
+    assert started and not opened
+    cfg = tg_proxy.read_config(win._tg_data_dir)
+    cfg.port = 42424
+    tg_proxy._save_config(win._tg_data_dir, cfg)
+    monkeypatch.setattr(win.tg_runner, "is_ready", lambda: True)
+    win._tg_verify_started()
+    assert opened == [tg_proxy.proxy_link(cfg)]
+    assert win.home_tg_port.text() == win.tg_port_value.text() == "42424"
+    assert win.tg_secret_value.text() == "dd" + cfg.secret
 
 
 def test_tg_dc_ip_field_round_trips_to_runner(main_window):
@@ -313,6 +571,11 @@ def test_dark_settings_controls_fit_and_survive_theme_changes(main_window, qtbot
         win._apply_language()
         qtbot.wait(60)
         assert page._two_columns is two_columns
+        assert win.btn_lang.y() == win.btn_theme_select.y()
+        footer = page.findChild(QFrame, "darkSettingsVersions")
+        assert footer.width() == page.viewport().width()
+        assert footer.geometry().bottom() == page.widget().rect().bottom()
+        assert footer.accessibleName() == ("Версии" if language == "ru" else "Versions")
         upper_left, upper_right, lower_left, lower_right = (
             panel.geometry() for panel in page.panels
         )
@@ -327,7 +590,7 @@ def test_dark_settings_controls_fit_and_survive_theme_changes(main_window, qtbot
             for row, panels in ((upper_left, page.panels[:2]), (lower_left, page.panels[2:])):
                 assert row.height() <= max(panel.sizeHint().height() for panel in panels) + 1
             assert lower_left.height() < upper_left.height()
-            footer = page.findChild(QFrame, "darkSettingsVersions")
+            assert page.verticalScrollBar().maximum() == 0
             assert footer.y() - lower_left.bottom() - 1 == page.content_layout.spacing()
         else:
             assert upper_left.bottom() < upper_right.top() < lower_left.top() < lower_right.top()
@@ -346,3 +609,57 @@ def test_dark_settings_controls_fit_and_survive_theme_changes(main_window, qtbot
         win._toggle_theme(theme)
         assert win._settings_pages.currentWidget() is target
         qtbot.waitUntil(lambda: all(button.isVisible() for button in controls))
+        assert (footer._light.state() == footer._light.State.Running) == (target is page)
+
+
+def test_dark_versions_cat_blinks_and_tracks_the_yarn(main_window, qtbot):
+    win = main_window
+    win.setFixedSize(1240, 900)
+    win.show()
+    win.tabs.setCurrentIndex(1)
+    win._toggle_theme("dark")
+    art = win._settings_dark_page.versions
+    qtbot.waitUntil(art.isVisible)
+    art.set_versions(("1.9.8", None, "1.7.3"))
+    assert "1.9.8" in art.accessibleDescription()
+    assert "Zapret —" in art.accessibleDescription()
+    assert art._heading.bold()
+    art._light.pause()
+
+    def frame(ms):
+        art._light.setCurrentTime(ms)
+        return art.grab().toImage()
+
+    ball, closed, crest, trough = map(frame, (800, 3200, 4200, 5450))
+    scale = ball.width() / 1240
+
+    def region(image, x, y, w, h):
+        return image.copy(round(x * scale), round(image.height() - (290 - y) * scale),
+                          round(w * scale), round(h * scale))
+
+    for box in ((60, 195, 70, 50), (570, 185, 270, 84)):
+        assert region(ball, *box) != region(crest, *box)
+    # The nose and ears stay still. Only the eyes should track the glint.
+    for box in ((165, 155, 25, 28), (114, 40, 35, 40)):
+        assert region(ball, *box) == region(crest, *box) == region(closed, *box)
+
+    def pupil(image):
+        # The dark tips of the stars are the only near-black pixels in the eyes.
+        points = [(x, y) for y in range(image.height()) for x in range(image.width())
+                  if image.pixelColor(x, y).red() < 60]
+        if points:
+            return tuple(sum(axis) / len(points) for axis in zip(*points))
+
+    offsets = []
+    near_paw = frame(1250)
+    for box in ((109, 99, 60, 54), (202, 134, 61, 53)):
+        assert pupil(region(closed, *box)) is None
+        start_x, start_y = pupil(region(ball, *box))
+        paw_x, paw_y = pupil(region(near_paw, *box))
+        offsets.append((paw_x - start_x, paw_y - start_y))
+        end_x, high_y = pupil(region(crest, *box))
+        _, low_y = pupil(region(trough, *box))
+        assert start_x < end_x
+        assert high_y < low_y
+    for left, right in zip(*offsets):
+        assert abs(left - right) < 1.5

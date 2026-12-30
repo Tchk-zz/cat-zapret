@@ -5,6 +5,7 @@ import sys
 import time
 import struct
 import asyncio
+import errno
 import hashlib
 import argparse
 import logging
@@ -477,7 +478,7 @@ _server_stop_event = None
 _client_tasks: Set[asyncio.Task] = set()
 
 
-async def _run(stop_event: Optional[asyncio.Event] = None):
+async def _run(stop_event: Optional[asyncio.Event] = None, *, on_port_change=None):
     global _server_instance, _server_stop_event
     _server_stop_event = stop_event
 
@@ -501,7 +502,23 @@ async def _run(stop_event: Optional[asyncio.Event] = None):
         _client_tasks.add(task)
         task.add_done_callback(_client_tasks.discard)
 
-    server = await asyncio.start_server(client_cb, proxy_config.host, proxy_config.port)
+    try:
+        server = await asyncio.start_server(client_cb, proxy_config.host, proxy_config.port)
+    except OSError as exc:
+        # Only the embedded loopback listener may relocate. Let the OS bind
+        # a free port atomically, then persist it before publishing readiness.
+        if (on_port_change is None or proxy_config.host not in ("127.0.0.1", "::1")
+                or exc.errno not in (errno.EADDRINUSE, 10048, 10013)):
+            raise
+        server = await asyncio.start_server(client_cb, proxy_config.host, 0)
+        try:
+            port = server.sockets[0].getsockname()[1]
+            on_port_change(port)
+            proxy_config.port = port
+        except Exception:
+            server.close()
+            await server.wait_closed()
+            raise
     _server_instance = server
 
     for sock in server.sockets:

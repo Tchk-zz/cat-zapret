@@ -52,6 +52,14 @@ class WaitingRunnerGame(QWidget):
             "standard": QPixmap(str(assets_dir / "runner_cat_standard.png")),
             "crouch": QPixmap(str(assets_dir / "runner_cat_crouch.png")),
         }
+        # Brighten the existing single square reflection in each pixel-art eye.
+        for pose, y, eyes in (("standard", 33, (113, 137)), ("crouch", 21, (93, 113))):
+            sprite = self._cat_pixmaps[pose]
+            if not sprite.isNull():
+                painter = QPainter(sprite)
+                for x in eyes:
+                    painter.fillRect(x, y, 4, 4, QColor("#f6f6fa"))
+                painter.end()
         self._rng = random.Random()
         self._timer = QTimer(self)
         self._timer.setInterval(16)

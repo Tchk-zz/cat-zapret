@@ -11,17 +11,18 @@ from PyQt6.QtCore import (
     Qt, QPropertyAnimation, QEasingCurve, QSize,
 )
 from PyQt6.QtGui import (
-    QColor, QIcon, QPixmap,
+    QColor, QIcon, QImage, QMovie, QPainter, QPixmap,
 )
 from PyQt6.QtWidgets import (
     QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QProgressBar, QPushButton, QTextEdit, QVBoxLayout,
+    QProgressBar, QPushButton, QSizePolicy, QTextEdit, QVBoxLayout,
     QWidget,
 )
 
 from app.config import default_data_dir
 from app import tg_proxy
 from .effects import apply_effect
+from .home_cat import HomeCat, paint_search_catchlight
 from .paths import asset_path
 from .waiting_runner_game import WaitingRunnerGame
 from .widgets_custom import (  # noqa: E402
@@ -81,7 +82,7 @@ class HomeTabMixin:
         self._glow_color_anim.setLoopCount(-1)
         self._glow_color_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
         # Cat mascot that peeks over the power button (dark theme only).
-        self.home_cat = QLabel()
+        self.home_cat = HomeCat()
         self.home_cat.setObjectName("homeCat")
         self.home_cat.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.home_cat.setScaledContents(True)
@@ -94,7 +95,9 @@ class HomeTabMixin:
         self._home_cat_cache: dict[str, QPixmap] = {}
         self._home_cat_scaled_cache: dict[tuple[str, int, int], QPixmap] = {}
         self._home_cat_auto_active = False
+        self._search_movie = None
         self.sleep_z = _SleepZWidget()
+        self.home_cat.fell_asleep.connect(lambda: self.sleep_z.set_sleeping(True))
         # --- status pill ---
         self.status_pill = QFrame()
         self.status_pill.setObjectName("statusPill")
@@ -267,7 +270,10 @@ class HomeTabMixin:
         card = _Dark3DPanel()
         card.setObjectName("homeZapCard")
         card.setStyleSheet("QFrame#homeZapCard { background: transparent; border: none; }")
-        lay = QVBoxLayout(card)
+        surface = QGridLayout(card)
+        surface.setContentsMargins(0, 0, 0, 0)
+        lay = QVBoxLayout()
+        surface.addLayout(lay, 0, 0)
         lay.setContentsMargins(32, 28, 32, 26)
         lay.setSpacing(16)
         head = QHBoxLayout()
@@ -288,6 +294,12 @@ class HomeTabMixin:
         self.home_zap_strategy.setStyleSheet("color: rgba(255,255,255,0.85); font-size: 21px; font-weight: 600; background: transparent;")
         self.home_zap_strategy.setWordWrap(True)
         lay.addWidget(self.home_zap_strategy)
+        self.btn_home_strategy = QPushButton(card)
+        self.btn_home_strategy.setObjectName("homeStrategyLink")
+        self.btn_home_strategy.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_home_strategy.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.btn_home_strategy.clicked.connect(lambda: self.tabs.setCurrentIndex(2))
+        surface.addWidget(self.btn_home_strategy, 0, 0)
         self.home_zap_card = card
 
     def _build_action_decorations(self) -> None:
@@ -350,6 +362,8 @@ class HomeTabMixin:
         "open": "home_cat.png",
         "closed": "home_cat_closed.png",
         "search": "home_cat_search.png",
+        "dark_open": "dark_cat_open.png",
+        "dark_closed": "dark_cat_closed.png",
     }
 
     def _home_cat_frame_pixmap(self, frame: str = "open") -> QPixmap:
@@ -359,6 +373,10 @@ class HomeTabMixin:
         if pixmap is None:
             name = self._HOME_CAT_ASSETS.get(frame, self._HOME_CAT_ASSETS["open"])
             pixmap = QPixmap(asset_path(name))
+            # The two exported artboards have different top margins.
+            if frame in ("dark_open", "dark_closed"):
+                top = 252 if frame == "dark_open" else 200
+                pixmap = pixmap.copy(409, top, 777, 500)
             cache[frame] = pixmap
         return pixmap
 
@@ -385,17 +403,74 @@ class HomeTabMixin:
             cache[key] = scaled
         return scaled
 
+    def _paint_search_frame(self, index: int) -> None:
+        image = self._search_movie.currentImage()
+        if image.isNull():
+            return
+        # The GIF has a flat grey matte. Trim its antialiased fringe by one
+        # source pixel before downscaling, preserving the white lens highlights.
+        mask = image.createMaskFromColor(image.pixel(0, 0), Qt.MaskMode.MaskOutColor)
+        alpha = mask.convertToFormat(QImage.Format.Format_Grayscale8)
+        painter = QPainter(alpha)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Darken)
+        for x, y in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            painter.drawImage(x, y, mask)
+        painter.end()
+        image.setAlphaChannel(alpha)
+        painter = QPainter(image)
+        paint_search_catchlight(painter, index)
+        painter.end()
+        self.home_cat.setPixmap(QPixmap.fromImage(image.scaled(
+            self.home_cat.size(), Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )))
+
     def _set_home_cat_frame(self, frame: str) -> bool:
         """Show ``frame`` on the mascot label. False when the asset is missing."""
         label = getattr(self, "home_cat", None)
         if label is None:
             return False
+        dark = getattr(self, "current_theme", None) == "dark"
+        movie = getattr(self, "_search_movie", None)
+        follow = dark and frame == "open" and isinstance(label, HomeCat)
+        if isinstance(label, HomeCat) and not follow:
+            label.stop_tracking(sleep=dark and frame == "closed")
+        if dark and frame == "search":
+            if movie is None:
+                movie = QMovie(asset_path("dark_cat_search.gif"), parent=label)
+                self._search_movie = movie
+                movie.frameChanged.connect(self._paint_search_frame)
+            if movie.isValid():
+                self._position_dark_cat(236, 160, 24)
+                movie.start()
+                return True
+            frame = "open"
+        if movie is not None:
+            movie.stop()
+        if dark:
+            self._position_dark_cat(220, 142, 17)
+            frame = "dark_" + frame
+        elif hasattr(self, "_classic_cat_geometry"):
+            label.setFixedSize(self._classic_cat_geometry.size())
+            label.move(self._classic_cat_geometry.topLeft())
+            frame = "open"
         size = label.size()
         pixmap = self._home_cat_scaled(frame, size.width(), size.height())
         if pixmap.isNull():
             return False
         label.setPixmap(pixmap)
+        if frame == "dark_closed" and isinstance(label, HomeCat):
+            label.prepare_sleep(self._home_cat_frame_pixmap(frame))
+        if follow:
+            label.track_cursor(self._home_cat_frame_pixmap("dark_open"),
+                               self._home_cat_frame_pixmap("dark_closed"))
         return True
+
+    def _position_dark_cat(self, width: int, height: int, overlap: int) -> None:
+        button = self.btn_toggle.geometry()
+        self.home_cat.setFixedSize(width, height)
+        self.home_cat.move(button.x() + (button.width() - width) // 2,
+                           button.y() - height + overlap)
 
     def _open_tg_tab(self) -> None:
         if hasattr(self, "tabs") and self.tabs.count():
@@ -525,6 +600,7 @@ class HomeTabMixin:
             self.home_cat.setFixedSize(cat_w, cat_h)
             self.home_cat.setPixmap(self._home_cat_scaled("open", cat_w, cat_h))
             self.home_cat.move((wrap_w - cat_w) // 2, cat_y)
+            self._classic_cat_geometry = self.home_cat.geometry()
             self.home_cat.setVisible(True)
             self.home_cat.raise_()
         else:
@@ -532,7 +608,7 @@ class HomeTabMixin:
         # Sleeping symbols sit above/right of the cat without affecting its
         # geometry. Their state is refreshed by _set_power_state().
         self.sleep_z.setParent(power_wrap)
-        self.sleep_z.setGeometry(220, 0, 140, 92)
+        self.sleep_z.setGeometry(239, 0, 140, 72)
         self.sleep_z.raise_()
         pw_row = QHBoxLayout()
         pw_row.addStretch(1)

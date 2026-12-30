@@ -304,6 +304,7 @@ class MainWindow(
                 tabs.setTabText(i, self._t(tabs.tabText(i)))
 
     def _apply_language(self) -> None:
+        self.btn_home_strategy.setAccessibleName(self._t("Стратегия"))
         if hasattr(self, "btn_lang"):
             self.btn_lang.setText("EN" if self.lang == "ru" else "RU")
             self.btn_lang.setToolTip("Сменить язык" if self.lang == "ru" else "Switch language")
@@ -316,6 +317,9 @@ class MainWindow(
                 self._t("Стратегия"), games_nav, self._t("Telegram"),
             ])
         self._translate_widget_tree()
+        self._settings_dark_page.versions.set_captions(
+            self._t("Версии"), (self._t("Приложение"), "Zapret", self._t("Telegram-прокси"))
+        )
         if self.current_theme == "dark":
             self._settings_dark_page.update_columns()
         # Explicitly refresh text that can be long/wrapped or rebuilt dynamically.
@@ -358,16 +362,13 @@ class MainWindow(
                 "а прокси туннелирует трафик через WebSocket к серверам Telegram — обход блокировок "
                 "без сторонних серверов."
             ))
-        if hasattr(self, "cb_tg_autostart"):
-            self.cb_tg_autostart.setText(self._t("Запускать вместе с zapret"))
         if hasattr(self, "btn_tg_copy"):
             self.btn_tg_copy.setText(self._t("Скопировать ссылку"))
         if hasattr(self, "btn_tg_open"):
             self.btn_tg_open.setText(self._t("Открыть в Telegram"))
-        if hasattr(self, "btn_tg_rotate"):
-            self.btn_tg_rotate.setText(self._t("Сгенерировать новый secret"))
         if hasattr(self, "btn_tg_update"):
             self.btn_tg_update.setText(self._t("Обновить прокси"))
+        self._tg_detail_text()
         try:
             tab_titles = ["Главная", "Настройки", "Стратегия", "Игры и сервисы", "Telegram"]
             for i, txt in enumerate(tab_titles):

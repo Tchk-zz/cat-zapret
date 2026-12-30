@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .detail_pages import detail_header
 from .theme import (
     smooth_code_font,
 )
@@ -26,8 +27,9 @@ class StrategyTabMixin:
         w = QWidget()
         w.setObjectName("strategyRoot")
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(42, 12, 42, 18)
+        lay.setContentsMargins(42, 16, 42, 18)
         lay.setSpacing(8)
+        self.btn_strategy_back, self.strategy_heading = detail_header(lay, self.tabs, "Стратегии")
         inner = QTabWidget()
         inner.setObjectName("innerTabs")
         inner.addTab(self._build_strategies_tab(), "\u0421\u043f\u0438\u0441\u043e\u043a")

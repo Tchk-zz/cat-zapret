@@ -6,6 +6,7 @@ from PyQt6.QtGui import QColor, QPainter
 from PyQt6.QtWidgets import QCheckBox, QFrame, QGridLayout, QScrollArea, QVBoxLayout, QWidget
 
 from .widgets_home import DEFAULT_SURFACE_FILL, _paint_dark_3d_surface
+from .versions_art import _VersionsArt
 
 
 class _SettingsRow(QFrame):
@@ -51,8 +52,15 @@ class _DarkSettingsPage(QScrollArea):
         content.setObjectName("darkSettingsContent")
         self.setWidget(content)
         self.content_layout = QVBoxLayout(content)
-        self.content_layout.setContentsMargins(42, 18, 42, 28)
-        self.content_layout.setSpacing(20)
+        self.content_layout.setContentsMargins(0, 0, 0, 0)
+        self.content_layout.setSpacing(12)
+        self.controls_layout = QVBoxLayout()
+        # Leave room for the slightly taller native Windows font metrics.
+        self.controls_layout.setContentsMargins(42, 16, 42, 0)
+        self.controls_layout.setSpacing(16)
+        self.content_layout.addLayout(self.controls_layout)
+        self.versions = _VersionsArt()
+        self.content_layout.addWidget(self.versions, 1)
 
         self.grid = QGridLayout()
         self.grid.setSpacing(18)
@@ -66,7 +74,8 @@ class _DarkSettingsPage(QScrollArea):
     def update_columns(self) -> None:
         if len(self.panels) != 4:
             return
-        margins = self.content_layout.contentsMargins()
+        self.versions.fit_width(self.viewport().width())
+        margins = self.controls_layout.contentsMargins()
         row_width = max(
             left.sizeHint().width() + right.sizeHint().width()
             for left, right in zip(self.panels[::2], self.panels[1::2])

@@ -78,6 +78,14 @@ class ThemeApplyMixin:
         }
         full_qss = get_theme_qss(theme_id, base_qss)
         self.setStyleSheet(full_qss)
+        # Also skip the two detail pages when cycling sections with Ctrl+Tab.
+        for index in (2, 4):
+            self.tabs.setTabVisible(index, not is_dark_preset)
+        self._top_nav.set_compact(is_dark_preset, self.tabs.currentIndex())
+        self.btn_home_strategy.setVisible(is_dark_preset)
+        self.btn_strategy_back.setVisible(is_dark_preset)
+        self.strategy_heading.setVisible(is_dark_preset)
+        self._place_tg_controls(is_dark_preset)
         # The arrangement is theme-independent: every theme uses the very same
         # home layout and only colors and the background image change.
         if hasattr(self, "home_body"):
@@ -123,6 +131,8 @@ class ThemeApplyMixin:
                 effect.setColor(shadow_color)
         if hasattr(self, "home_auto_panel"):
             self._set_dark_auto_panel_active(self._auto_thread is not None)
+        if not is_dark_preset and hasattr(self, "home_cat"):
+            self._set_home_cat_frame("open")
         # --- Home card text colours ---
         # Titles/keys/values inside the Telegram/Zapret home cards (and the
         # embedded autoselect panel) used to be hardcoded to a single

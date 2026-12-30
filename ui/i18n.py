@@ -11,6 +11,22 @@ import re
 _TRANSLATIONS = {
     "en": {
         "Главная": "Home",
+        "Назад": "Back",
+        "Стратегии": "Strategies",
+        "Запуск": "Startup",
+        "Подключение": "Connection",
+        "Ключ": "Key",
+        "Новый ключ": "New key",
+        "Создать новый ключ?": "Create a new key?",
+        "Старая ссылка перестанет работать. Подключите Telegram по новой ссылке.":
+            "The old link will stop working. Reconnect Telegram using the new link.",
+        "Запускать вместе с Zapret": "Start with Zapret",
+        "Дополнительно": "Advanced",
+        "Адреса DC и Cloudflare Proxy подбираются автоматически. Несколько адресов разделяйте запятыми.":
+            "DC and Cloudflare Proxy addresses are selected automatically. Separate multiple addresses with commas.",
+        "IP-адреса DC": "DC IP addresses",
+        "Автоматически": "Automatic",
+        "Отключено": "Off",
         "Настройки": "Settings",
         "Запуск и трей": "Startup and tray",
         "Оформление": "Appearance",
@@ -18,6 +34,8 @@ _TRANSLATIONS = {
         "Telegram-прокси": "Telegram proxy",
         "Тема": "Theme",
         "Язык интерфейса": "App language",
+        "Язык": "Language",
+        "Версии": "Versions",
         "Обновления": "Updates",
         "Сетевые инструменты": "Network tools",
         "Управление записями доменов в системном файле HOSTS.": "Manage domain entries in the Windows hosts file.",

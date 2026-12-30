@@ -629,6 +629,15 @@ QTabWidget#innerTabs::pane {
     border-radius: 14px;
 }
 QFrame#navIndicator { background: #323232; }
+QTabWidget#innerTabs QTabBar::tab { border: none; }
+QFrame#statusPill, QFrame#statusPill QLabel { background: transparent; border: none; }
+QFrame#statusPill QLabel#statusText { color: #eeeeee; }
+QPushButton#homeStrategyLink {
+    background: transparent; border: none; border-radius: 20px; padding: 0;
+}
+QPushButton#homeStrategyLink:focus { background: rgba(255,255,255,0.022); }
+QPushButton#homeStrategyLink:hover { background: rgba(255,255,255,0.035); }
+QPushButton#homeStrategyLink:pressed { background: rgba(255,255,255,0.07); }
 QPushButton#navBtn { color: #dcdcdc; background: transparent; border: none; padding: 12px 16px; }
 QPushButton#navBtn:hover:!checked { background: #2a2a2a; color: #ffffff; }
 QPushButton#navBtn:checked { color: #ffffff; background: transparent; }
@@ -740,6 +749,47 @@ QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover { backgro
 QLabel#tgFieldLabel { color: #c8c8c8; }
 QToolTip { background: #202020; color: #ffffff; border: 1px solid #4a4a4a; }
 
+QScrollArea#tgScroll, QScrollArea#tgScroll > QWidget > QWidget, QWidget#tgDetails {
+    background: transparent; border: none;
+}
+QWidget#tgDetails QLabel, QWidget#tgDetails QCheckBox {
+    font-family: 'Unbounded'; color: #dedee0; background: transparent;
+    font-size: 14px; font-weight: 500;
+}
+QWidget#tgDetails QLabel#detailTitle, QLabel#detailTitle {
+    color: #fff; font-size: 29px; font-weight: 800; background: transparent;
+}
+QWidget#tgDetails QLabel#detailSection {
+    font-size: 22px; font-weight: 750; color: #fff; padding: 0 0 4px 0;
+}
+QWidget#tgDetails QLabel#detailNote {
+    font-size: 13px; font-weight: 400; color: #bdbdc0;
+}
+QWidget#tgDetails QLineEdit#gamesInput {
+    font-family: 'Unbounded'; font-size: 13px; font-weight: 450;
+    background: #161617; color: #f3f3f4; border: 1px solid #404044;
+    border-radius: 9px; padding: 9px 13px; min-height: 22px;
+}
+QWidget#tgDetails QLineEdit#gamesInput:focus {
+    border-color: #bfc2c8;
+}
+QWidget#tgDetails QLineEdit#gamesInput[readOnly="true"] { font-size: 11px; }
+QWidget#tgDetails QPushButton, QPushButton#detailBack {
+    font-family: 'Unbounded'; font-size: 14px; font-weight: 650;
+    min-height: 23px; padding: 9px 13px; color: #f4f4f4;
+    background: #2a2a2c; border: 1px solid #4a4b4f; border-radius: 10px;
+}
+QWidget#tgDetails QPushButton:hover, QPushButton#detailBack:hover {
+    background: #38383b; border-color: #686a70;
+}
+QWidget#tgDetails QPushButton:pressed, QPushButton#detailBack:pressed { background: #212123; }
+QWidget#tgDetails QPushButton:focus, QPushButton#detailBack:focus { border-color: #bfc2c8; }
+QWidget#tgDetails QPushButton:disabled { color: #88888a; background: #232325; }
+QWidget#tgDetails QPushButton#tgPower { background: #efeff0; color: #19191a; border-color: #efeff0; }
+QWidget#tgDetails QPushButton#tgPower:hover { background: #ffffff; }
+QWidget#tgDetails QPushButton#tgPower:pressed { background: #ccccce; }
+QWidget#tgDetails QPushButton#tgPower:disabled { background: #aaa; color: #555; }
+
 /* Dark Settings uses the painted Home card surface and static controls. */
 QScrollArea#darkSettingsScroll, QScrollArea#darkSettingsScroll > QWidget > QWidget,
 QWidget#darkSettingsContent {
@@ -750,21 +800,6 @@ QWidget#darkSettingsContent QLabel#darkSettingsTitle {
     color: #ffffff;
     font-size: 30px;
     font-weight: 800;
-}
-QFrame#darkSettingsVersions {
-    background: #1e1e20;
-    border: 1px solid #383a3e;
-    border-radius: 14px;
-}
-QWidget#darkSettingsContent QLabel#darkSettingsVersionCaption {
-    color: #babcc0;
-    font-size: 12px;
-    font-weight: 550;
-}
-QWidget#darkSettingsContent QLabel#darkSettingsVersionValue {
-    color: #f3f3f4;
-    font-size: 15px;
-    font-weight: 700;
 }
 QWidget#darkSettingsContent QLabel#darkSettingsSection {
     color: #ffffff;

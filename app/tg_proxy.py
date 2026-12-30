@@ -384,7 +384,8 @@ def proxy_link(cfg: TGProxyConfig) -> str:
     """
     if not cfg.secret:
         return ""
-    return f"tg://proxy?server={cfg.host}&port={cfg.port}&secret={cfg.secret}"
+    # Match the engine's padded MTProto link. Only the URL carries the tag.
+    return f"tg://proxy?server={cfg.host}&port={cfg.port}&secret=dd{cfg.secret}"
 
 
 class TGProxyRunner:
@@ -577,6 +578,11 @@ class TGProxyRunner:
                     # showing "running". A silent swallow here is exactly the
                     # kind of stuck state users report.
                     _log.warning("the engine exit callback failed", exc_info=True)
+            # A failed startup has no joiner. Do not leave an exited thread
+            # behind for the GUI's non-blocking shutdown poll to wait on.
+            with self._lock:
+                if self._thread is my_thread:
+                    self._thread = None
 
     async def _run_async(self, stop_event: asyncio.Event) -> None:
         """Run the upstream ``_run`` coroutine with our config applied.
@@ -586,8 +592,8 @@ class TGProxyRunner:
         """
         try:
             pkg = BUNDLED_ENGINE_PACKAGE
-            engine = importlib.import_module(pkg + ".tg_ws_proxy")
-            cfg_mod = importlib.import_module(pkg + ".config")
+            # Keep these imports visible to PyInstaller's dependency analysis.
+            from .tg_proxy_engine import tg_ws_proxy as engine, config as cfg_mod
             proxy_config = cfg_mod.proxy_config
             parse_dc_ip_list = cfg_mod.parse_dc_ip_list
         except Exception as exc:
@@ -690,9 +696,18 @@ class TGProxyRunner:
             # stays empty and looks broken to the user. Record why.
             _log.warning("could not attach the engine log handler", exc_info=True)
 
+        def remember_port(port: int) -> None:
+            with self._lock:
+                if self._cfg is not cfg or self._stopping:
+                    raise RuntimeError("Proxy startup cancelled")
+                updated = TGProxyConfig(host=cfg.host, port=port, secret=cfg.secret)
+                _save_config(self.data_dir, updated, strict=True)
+                self._cfg = updated
+            self.log(f"[TG] Port {cfg.port} busy. Using {port}. Reconnect with the updated link.")
+
         self.log(f"[TG] Binding local proxy on {cfg.host}:{cfg.port}")
         try:
-            await engine._run(stop_event)
+            await engine._run(stop_event, on_port_change=remember_port)
         except Exception as exc:
             self.log(f"[TG] _run() error: {exc}")
 
@@ -742,7 +757,7 @@ class TGProxyRunner:
             # the engine thread may still be alive and holding the port.
             _log.warning("waiting for the engine thread to finish failed", exc_info=True)
         with self._lock:
-            if self._thread is thread:
+            if self._thread is thread and not thread.is_alive():
                 self._thread = None
                 self._loop = None
                 self._stop_event = None

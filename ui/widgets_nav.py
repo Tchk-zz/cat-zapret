@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 from PyQt6.QtCore import Qt, QPropertyAnimation, QEasingCurve, QRectF, QPointF, QSize
-from PyQt6.QtGui import QColor, QPainter, QPen
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPen
 from PyQt6.QtWidgets import (
     QButtonGroup, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QPushButton, QWidget,
 )
@@ -21,6 +21,7 @@ class _GlassNav(QFrame):
         self.setObjectName("navPanel")
         self._on_select = on_select
         self._active = 0
+        self._compact = False
         self._buttons: List[QPushButton] = []
         # SVG section icons, tinted to match the active theme. Names map 1:1 to
         # files in ui/assets/icons; a missing file degrades to a text-only tab.
@@ -83,6 +84,24 @@ class _GlassNav(QFrame):
         self.updateGeometry()
         self._snap()
 
+    def set_compact(self, compact: bool, current: int) -> None:
+        """Keep the original page indices when details move under Home."""
+        self._compact = compact
+        self._anim.stop()
+        self._blur_anim.stop()
+        width = min(260, (self.window().width() - 52) // 3)
+        for index, button in enumerate(self._buttons):
+            button.setVisible(not compact or index not in (2, 4))
+            button.setMinimumWidth(width if compact else 0)
+            button.setMaximumWidth(width if compact else 16777215)
+            if compact:
+                button.setIcon(QIcon())
+            elif index < len(self._icon_names):
+                button.setIcon(themed_icon(self._icon_names[index], self._icon_color))
+        self.layout().activate()
+        self.updateGeometry()
+        self.set_active(current, animate=False)
+
     def set_icon_color(self, color: str) -> None:
         """Re-tint the section icons after a theme switch.
 
@@ -93,11 +112,15 @@ class _GlassNav(QFrame):
         if not self._icon_names or color == self._icon_color:
             return
         self._icon_color = color
+        if self._compact:
+            return
         for i, btn in enumerate(self._buttons):
             if i < len(self._icon_names):
                 btn.setIcon(themed_icon(self._icon_names[i], color))
 
     def set_active(self, index: int, animate: bool = True) -> None:
+        if self._compact and index in (2, 4):
+            index = 0
         if not (0 <= index < len(self._buttons)):
             return
         self._active = index

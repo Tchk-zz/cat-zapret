@@ -13,11 +13,12 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QVBoxLayout,
+    QLineEdit, QMessageBox, QPushButton, QStackedWidget, QVBoxLayout,
     QWidget,
 )
 
 from app import tg_proxy
+from .detail_pages import TelegramDetails
 from .widgets_custom import (  # noqa: E402
     StyledPopup,
 )
@@ -35,6 +36,7 @@ class TelegramTabMixin:
         tunnels traffic through WebSocket to Telegram DCs, bypassing blocks.
         """
         w = QWidget()
+        self._tg_open_pending = False
         w.setObjectName("tgRoot")
         lay = QVBoxLayout(w)
         lay.setContentsMargins(46, 14, 46, 16)
@@ -249,7 +251,63 @@ class TelegramTabMixin:
         adv_lay.addWidget(self.tg_cfworker_edit)
         lay.addWidget(adv_card)
 
-        return w
+        self._tg_classic = w
+        self._tg_details = TelegramDetails(self.tabs)
+        self.btn_tg_back = self._tg_details.back
+        self._tg_pages = QStackedWidget()
+        self._tg_pages.addWidget(w)
+        self._tg_pages.addWidget(self._tg_details)
+        self._tg_secret_style = self.tg_secret_value.styleSheet()
+        self._tg_rotate_tip = self.btn_tg_rotate.toolTip()
+        self._tg_placeholders = [edit.placeholderText() for edit in
+                                 (self.tg_dc_edit, self.tg_cfproxy_edit, self.tg_cfworker_edit)]
+
+        # Both pages use the same live controls, including unsaved field text.
+        def restore_classic():
+            status_row.insertWidget(0, self.tg_status_dot)
+            status_row.insertWidget(1, self.tg_status_label)
+            status_row.addWidget(self.btn_tg_toggle)
+            for i, value in enumerate((self.tg_srv_value, self.tg_port_value, self.tg_secret_value)):
+                info_grid.addWidget(value, i, 1)
+            link_block.addWidget(self.tg_link_field)
+            btn_row.insertWidget(0, self.btn_tg_copy)
+            btn_row.insertWidget(1, self.btn_tg_open)
+            btn_row.addWidget(self.btn_tg_rotate)
+            btn_row.addWidget(self.btn_tg_update)
+            lay.insertWidget(4, self.cb_tg_autostart)
+            adv_lay.insertWidget(2, self.tg_dc_edit)
+            adv_lay.addWidget(self.tg_cfproxy_edit)
+            adv_lay.addWidget(self.tg_cfworker_edit)
+
+        self._restore_tg_classic = restore_classic
+        return self._tg_pages
+
+    def _place_tg_controls(self, dark: bool) -> None:
+        self.btn_tg_toggle.setObjectName("tgPower" if dark else "secondaryBtn")
+        page = self._tg_details if dark else self._tg_classic
+        if self._tg_pages.currentWidget() is not page:
+            if dark:
+                self._tg_details.place_controls(self)
+            else:
+                self._restore_tg_classic()
+            self._tg_pages.setCurrentWidget(page)
+        self.tg_secret_value.setStyleSheet(
+            "font-size: 13px; font-weight: 500;" if dark else self._tg_secret_style)
+        self._tg_detail_text()
+
+    def _tg_detail_text(self) -> None:
+        dark = self.current_theme == "dark"
+        self.btn_tg_rotate.setText(self._t("Новый ключ" if dark else "Сгенерировать новый secret"))
+        self.btn_tg_rotate.setToolTip(
+            self._t("Старая ссылка перестанет работать. Подключите Telegram по новой ссылке.")
+            if dark else self._tg_rotate_tip)
+        self.cb_tg_autostart.setText(self._t("Запускать вместе с Zapret" if dark else "Запускать вместе с zapret"))
+        placeholders = ("2:149.154.167.220, 4:149.154.167.220", "Автоматически", "Отключено")
+        for edit, text in zip((self.tg_dc_edit, self.tg_cfproxy_edit, self.tg_cfworker_edit),
+                              placeholders if dark else self._tg_placeholders):
+            edit.setPlaceholderText(self._t(text))
+        if dark:
+            self._tg_details.update_columns()
 
     def _on_tg_dc_ips_edited(self) -> None:
         """Persist user DC->IP overrides. Empty means no forced override."""
@@ -299,7 +357,7 @@ class TelegramTabMixin:
         """Engine is embedded as Python code — always 'installed'. Just start
         the proxy if requested. Kept as a thin wrapper so callers don't need
         to know about the architecture change."""
-        if start_after and not self._shutdown_requested:
+        if start_after and not self._shutdown_requested and not self.tg_runner.is_running():
             self._tg_start_safe()
 
     def tg_toggle(self) -> None:
@@ -337,6 +395,7 @@ class TelegramTabMixin:
         try:
             self.tg_runner.start()
         except Exception as exc:  # noqa: BLE001
+            self._tg_open_pending = False
             StyledPopup(
                 "Telegram",
                 "Не удалось запустить tg-ws-proxy.\n\n" + str(exc),
@@ -362,6 +421,9 @@ class TelegramTabMixin:
             self.config.save()
             self._tg_set_buttons_enabled(True)
             self._tg_refresh_status()
+            if self._tg_open_pending:
+                self._tg_open_pending = False
+                self.tg_open_in_telegram()
             return
         if self.tg_runner.is_running() and remaining_checks > 0:
             QTimer.singleShot(250, lambda: self._tg_verify_started(remaining_checks - 1))
@@ -378,6 +440,7 @@ class TelegramTabMixin:
     def tg_stop(self) -> None:
         """Non-blocking stop. is_running() flips to False immediately so the
         UI updates without freezing; a daemon thread reaps the engine."""
+        self._tg_open_pending = False
         self.tg_runner.stop()
         self.config.tg_proxy_enabled = False
         self.config.save()
@@ -390,9 +453,8 @@ class TelegramTabMixin:
         # Confirm: rotating the secret invalidates the existing link.
         ans = QMessageBox.question(
             self, self._msg_title("Telegram"),
-            "Сгенерировать новый secret?\n\n"
-            "Старая ссылка tg://proxy перестанет работать — нужно будет "
-            "переподключить Telegram Desktop по новой ссылке.",
+            self._t("Создать новый ключ?") + "\n\n" +
+            self._t("Старая ссылка перестанет работать. Подключите Telegram по новой ссылке."),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if ans != QMessageBox.StandardButton.Yes:
@@ -499,6 +561,7 @@ class TelegramTabMixin:
             self.tg_status_label.setText(self._t("Прокси выключен"))
             self.btn_tg_toggle.setText(self._t("Запустить прокси"))
         self._tg_refresh_link()
+        self._refresh_home_cards()
         # Update tray state too.
         if hasattr(self, "tray"):
             self.tray.set_tg_running(self.tg_runner.is_ready())
@@ -511,11 +574,12 @@ class TelegramTabMixin:
         if cfg.secret:
             # Full secret is selectable; the QLineEdit below shows the
             # complete tg:// link anyway, so just show it verbatim.
-            self.tg_secret_value.setText(cfg.secret)
+            self.tg_secret_value.setText("dd" + cfg.secret)
         else:
             self.tg_secret_value.setText(self._t("Секрет появится после первого запуска прокси."))
         link = tg_proxy.proxy_link(cfg)
         self.tg_link_field.setText(link)
+        self.tg_link_field.setCursorPosition(0)
 
     def tg_copy_link(self) -> None:
         link = self.tg_link_field.text().strip()
@@ -530,7 +594,13 @@ class TelegramTabMixin:
         StyledPopup("Telegram", self._t("Ссылка скопирована в буфер обмена."), self).exec()
 
     def tg_open_in_telegram(self) -> None:
-        """Open the tg://proxy URL — Telegram Desktop picks it up."""
+        """Only send a verified local endpoint to the registered tg:// client."""
+        if not self.tg_runner.is_ready():
+            self._tg_open_pending = True
+            if not self.tg_runner.is_running():
+                self._tg_start_safe()
+            return
+        self._tg_refresh_link()
         link = self.tg_link_field.text().strip()
         if not link:
             StyledPopup(
@@ -547,10 +617,10 @@ class TelegramTabMixin:
             else:
                 import subprocess as _sp
                 _sp.Popen(["xdg-open", link])
-        except Exception as exc:  # noqa: BLE001
+        except OSError:
             StyledPopup(
                 "Telegram",
-                "Не удалось открыть ссылку:\n" + str(exc) + "\n\nСкопируйте её вручную.",
+                "Не удалось открыть приложение Telegram. Скопируйте ссылку вручную.",
                 self,
                 error_style=True,
             ).exec()
